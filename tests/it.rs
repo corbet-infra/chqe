@@ -1,0 +1,534 @@
+//! End to end through the public interface: the envelope in its CloudEvents
+//! form, the lossless conversion to and from the pre-`cevt` shape (golden
+//! corpus produced by the real `cdrv` crate), the catalogue as data and the
+//! retry rule as a policy.
+
+use std::time::Duration;
+
+use cevt::{
+    Catalogue, CatalogueEntry, CatalogueError, ConversionError, Decision, EntryState, Event,
+    EventId, EventLog, LegacyEvent, LegacySource, LegacySubject, RetryError, RetryPolicy, Severity,
+    Source, Subject, Timestamp, TraceId, is_valid_kind,
+};
+use serde_json::{Value, json};
+
+fn round_trip<T>(value: &T) -> T
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let text = serde_json::to_string(value).expect("serialise");
+    serde_json::from_str(&text).expect("deserialise")
+}
+
+#[test]
+fn the_envelope_assigns_monotonic_sequences_and_carries_a_trace() {
+    let mut log = EventLog::new("synthetic-host", Source::from_name(Source::CDCT), 7);
+    let event = log.emit(
+        Timestamp::from_secs(1_700_000_000),
+        "admission.granted",
+        Subject::holder("gpu"),
+        Severity::Info,
+        json!({"instance": "example-gpu-vm"}),
+    );
+    assert_eq!(event.seq, 7);
+    assert_eq!(event.id, EventId::from("synthetic-host/7"));
+    assert_eq!(log.next_seq(), 8);
+    assert_eq!(log.source().as_str(), "cdct");
+    assert_eq!(round_trip(&event), event);
+
+    let second = EventLog::with_trace(
+        log.emit(
+            Timestamp::from_secs(1_700_000_001),
+            "holder.released",
+            Subject::instance("example-gpu-vm"),
+            Severity::Warn,
+            json!({"reason": "reconciled"}),
+        ),
+        "switch-1",
+    );
+    assert_eq!(second.seq, 8);
+    assert_eq!(second.trace, Some(TraceId::from("switch-1")));
+    assert_eq!(round_trip(&second), second);
+}
+
+#[test]
+fn try_emit_refuses_a_malformed_kind_without_advancing_the_sequence() {
+    let mut log = EventLog::new("h", Source::CWLD, 3);
+    for bad in [
+        "",
+        "Instance.running",
+        "instance..running",
+        "instance.",
+        "1instance.running",
+        "instance running",
+    ] {
+        assert!(
+            log.try_emit(
+                Timestamp::from_millis(0),
+                bad,
+                Subject::host(),
+                Severity::Info,
+                json!(null)
+            )
+            .is_err(),
+            "{bad:?}"
+        );
+        assert_eq!(
+            log.next_seq(),
+            3,
+            "a refused kind must not burn a sequence number"
+        );
+    }
+    let ok = log
+        .try_emit(
+            Timestamp::from_millis(0),
+            "instance.running",
+            Subject::instance("vm-1"),
+            Severity::Info,
+            json!(null),
+        )
+        .expect("a dotted lowercase kind");
+    assert_eq!(ok.seq, 3);
+    assert!(is_valid_kind("gpu.tenant_shed"));
+    assert!(is_valid_kind("a"));
+    assert!(is_valid_kind("a_b-c.d9"));
+}
+
+#[test]
+fn the_wire_form_is_a_cloudevents_1_event() {
+    let mut log = EventLog::new("synthetic-host", Source::CLNX, 41);
+    let event = EventLog::with_trace(
+        log.emit(
+            Timestamp::from_millis(1_700_000_000_250),
+            "instance.running",
+            Subject::instance("example-vm"),
+            Severity::Info,
+            json!({"vcpus": 8}),
+        ),
+        "switch-1",
+    );
+    let value = serde_json::to_value(&event).expect("serialise");
+    let object = value.as_object().expect("an object");
+    assert_eq!(object["specversion"], json!("1.0"));
+    assert_eq!(object["id"], json!("synthetic-host/41"));
+    assert_eq!(object["source"], json!("clnx"));
+    assert_eq!(object["type"], json!("instance.running"));
+    assert_eq!(object["subject"], json!("instance/example-vm"));
+    assert_eq!(object["time"], json!("2023-11-14T22:13:20.250Z"));
+    assert_eq!(object["datacontenttype"], json!("application/json"));
+    assert_eq!(object["host"], json!("synthetic-host"));
+    assert_eq!(object["seq"], json!(41));
+    assert_eq!(object["severity"], json!("info"));
+    assert_eq!(object["traceid"], json!("switch-1"));
+    assert_eq!(object["data"], json!({"vcpus": 8}));
+    // and it reads back to exactly the same value
+    let back: Event = serde_json::from_value(value).expect("deserialise");
+    assert_eq!(back, event);
+}
+
+#[test]
+fn reading_refuses_what_it_cannot_carry_back_without_loss() {
+    let good = json!({
+        "specversion": "1.0", "id": "h/1", "source": "cwld", "type": "job.finished",
+        "subject": "host", "time": "1970-01-01T00:00:00.000Z", "host": "h", "seq": 1,
+        "severity": "info", "datacontenttype": "application/json", "data": null,
+    });
+    assert!(serde_json::from_value::<Event>(good.clone()).is_ok());
+
+    let cases: Vec<(&str, Value)> = vec![
+        ("specversion", {
+            let mut v = good.clone();
+            v["specversion"] = json!("0.3");
+            v
+        }),
+        ("sub-millisecond time", {
+            let mut v = good.clone();
+            v["time"] = json!("1970-01-01T00:00:00.000000Z");
+            v
+        }),
+        ("offset time", {
+            let mut v = good.clone();
+            v["time"] = json!("1970-01-01T00:00:00.000+01:00");
+            v
+        }),
+        ("no such date", {
+            let mut v = good.clone();
+            v["time"] = json!("2023-02-29T00:00:00.000Z");
+            v
+        }),
+        ("content type", {
+            let mut v = good.clone();
+            v["datacontenttype"] = json!("text/plain");
+            v
+        }),
+        ("negative seq", {
+            let mut v = good.clone();
+            v["seq"] = json!(-1);
+            v
+        }),
+        ("fractional seq", {
+            let mut v = good.clone();
+            v["seq"] = json!(1.5);
+            v
+        }),
+        ("unknown severity", {
+            let mut v = good.clone();
+            v["severity"] = json!("fatal");
+            v
+        }),
+        ("missing host", {
+            let mut v = good.clone();
+            v.as_object_mut().expect("object").remove("host");
+            v
+        }),
+    ];
+    for (name, value) in cases {
+        assert!(
+            serde_json::from_value::<Event>(value).is_err(),
+            "{name} must be refused"
+        );
+    }
+    // an unknown CloudEvents extension attribute is tolerated
+    let mut extended = good.clone();
+    extended["otherextension"] = json!("kept by others");
+    assert!(serde_json::from_value::<Event>(extended).is_ok());
+}
+
+#[test]
+fn timestamps_convert_both_ways_at_millisecond_precision() {
+    for (millis, text) in [
+        (0u64, "1970-01-01T00:00:00.000Z"),
+        (999, "1970-01-01T00:00:00.999Z"),
+        (1_700_000_000_000, "2023-11-14T22:13:20.000Z"),
+        (1_700_000_000_250, "2023-11-14T22:13:20.250Z"),
+        (1_709_208_000_000, "2024-02-29T12:00:00.000Z"),
+    ] {
+        let at = Timestamp::from_millis(millis);
+        assert_eq!(at.to_rfc3339(), text);
+        assert_eq!(Timestamp::from_rfc3339(text).expect("read back"), at);
+    }
+    for bad in [
+        "2023-02-29T00:00:00.000Z",
+        "2023-13-01T00:00:00.000Z",
+        "2023-11-14T24:00:00.000Z",
+        "2023-11-14 22:13:20.000Z",
+        "2023-11-14T22:13:20Z",
+        "2023-11-14T22:13:20.00Z",
+        "1969-12-31T23:59:59.999Z",
+        "",
+    ] {
+        assert!(Timestamp::from_rfc3339(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(Timestamp::from_secs(42).as_millis(), 42_000);
+}
+
+#[test]
+fn every_legacy_source_and_subject_maps_across_without_loss() {
+    let sources = LegacySource::ALL;
+    let subjects = [
+        LegacySubject::Instance("example-vm".to_owned()),
+        LegacySubject::Holder("gpu-holder-1".to_owned()),
+        LegacySubject::Device("example-gpu".to_owned()),
+        LegacySubject::Dataset("pool/example".to_owned()),
+        LegacySubject::Tenant("gpu-desktop".to_owned()),
+        LegacySubject::Host,
+    ];
+    let severities = [Severity::Info, Severity::Warn, Severity::Error];
+    let payloads = [
+        json!({"instance": "example-vm", "vcpus": 8}),
+        json!(null),
+        json!([1, 2, 3]),
+        json!("text payload"),
+        json!({"nested": {"ok": true}}),
+    ];
+    let mut seq = 0u64;
+    for source in sources {
+        for subject in &subjects {
+            for severity in severities {
+                for (i, data) in payloads.iter().enumerate() {
+                    seq += 1;
+                    let legacy = LegacyEvent {
+                        id: EventId::from(format!("synthetic-host/{seq}")),
+                        at: Timestamp::from_millis(1_700_000_000_000 + seq),
+                        host: "synthetic-host".to_owned(),
+                        source,
+                        kind: "instance.running".to_owned(),
+                        subject: subject.clone(),
+                        severity,
+                        seq,
+                        data: data.clone(),
+                        trace: if i % 2 == 0 {
+                            Some(TraceId::from(format!("trace-{seq}")))
+                        } else {
+                            None
+                        },
+                    };
+                    let event = Event::from_legacy(legacy.clone());
+                    let back = event.to_legacy().expect("every legacy value converts back");
+                    assert_eq!(back, legacy, "value round trip");
+                    // value-level byte equality, not just fields: serialise, read, serialise
+                    assert_eq!(
+                        serde_json::to_string(&back).expect("serialise"),
+                        serde_json::to_string(&legacy).expect("serialise")
+                    );
+                    // the CloudEvents form of the converted event also round trips
+                    assert_eq!(round_trip(&event), event);
+                }
+            }
+        }
+    }
+    // the corpus is the full cross product, not a sample
+    assert_eq!(seq, 7 * 6 * 3 * 5);
+}
+
+#[test]
+fn the_golden_corpus_from_cdrv_converts_both_ways_byte_for_byte() {
+    let corpus = include_str!("golden/legacy.jsonl");
+    let mut count = 0usize;
+    for line in corpus.lines().filter(|l| !l.trim().is_empty()) {
+        count += 1;
+        let legacy: LegacyEvent = serde_json::from_str(line).expect("a cdrv line reads");
+        assert_eq!(
+            serde_json::to_string(&legacy).expect("serialise"),
+            line,
+            "the legacy type writes byte-identical JSON to cdrv",
+        );
+        let event = Event::from_legacy(legacy.clone());
+        let back = event.to_legacy().expect("converts back");
+        assert_eq!(back, legacy);
+        assert_eq!(serde_json::to_string(&back).expect("serialise"), line);
+        assert_eq!(round_trip(&event), event);
+    }
+    assert_eq!(count, 43, "7 sources x 6 subjects, plus one extra");
+    // every source and every subject shape appears in the corpus
+    let text = corpus;
+    for word in ["cdct", "cwld", "czfs", "clnx", "cbsd", "cdwn", "cwnt"] {
+        assert!(text.contains(&format!("\"source\":\"{word}\"")), "{word}");
+    }
+    for word in ["instance", "holder", "device", "dataset", "tenant"] {
+        assert!(text.contains(&format!("\"{word}\":")), "{word}");
+    }
+    assert!(text.contains("\"subject\":\"host\""));
+}
+
+#[test]
+fn the_old_storage_name_still_reads_as_czfs() {
+    let line = r#"{"id":"synthetic-host/900","at":1700000000000,"host":"synthetic-host","source":"cdsk","kind":"disk.created","subject":{"dataset":"pool/example"},"severity":"info","seq":900,"data":null,"trace":null}"#;
+    let legacy: LegacyEvent = serde_json::from_str(line).expect("cdsk reads");
+    assert_eq!(legacy.source, LegacySource::Czfs);
+    let event = Event::from_legacy(legacy);
+    assert_eq!(event.source.as_str(), "czfs");
+    assert_eq!(event.to_legacy().expect("back").source, LegacySource::Czfs);
+    // and the open source reads it too (the CloudEvents reader normalises)
+    let cloud = json!({
+        "specversion": "1.0", "id": "h/1", "source": "cdsk", "type": "disk.created",
+        "subject": "dataset/pool/example", "time": "2023-11-14T22:13:20.000Z",
+        "host": "h", "seq": 1, "severity": "info", "data": null,
+    });
+    let read: Event = serde_json::from_value(cloud).expect("cdsk as a CloudEvents source");
+    assert_eq!(read.source.as_str(), "czfs");
+    assert_eq!(read.subject, Subject::dataset("pool/example"));
+    assert_eq!(read.to_legacy().expect("legacy").source, LegacySource::Czfs);
+}
+
+#[test]
+fn open_names_are_refused_instead_of_dropped_on_the_way_back() {
+    let mut log = EventLog::new("h", Source::from_name("cnwd"), 1);
+    let event = log.emit(
+        Timestamp::from_millis(0),
+        "node.silent",
+        Subject::with_kind("node"),
+        Severity::Warn,
+        json!(null),
+    );
+    let err = event
+        .to_legacy()
+        .expect_err("an open source has no legacy word");
+    assert_eq!(
+        err,
+        ConversionError::UnknownName {
+            what: "source",
+            name: "cnwd".to_owned(),
+        }
+    );
+    // a named mapping converts it, checked against the closed set
+    let sources = std::collections::BTreeMap::from([("cnwd", LegacySource::Cdct)]);
+    let subjects = std::collections::BTreeMap::from([("node", "host")]);
+    let legacy = event
+        .to_legacy_named(&sources, &subjects)
+        .expect("named mapping");
+    assert_eq!(legacy.source, LegacySource::Cdct);
+    assert_eq!(legacy.subject, LegacySubject::Host);
+    // an unlisted subject kind is still refused
+    let mut other = event.clone();
+    other.subject = Subject::with_id("rack", "fra-1");
+    assert!(matches!(
+        other.to_legacy_named(&sources, &subjects),
+        Err(ConversionError::UnrepresentableSubject(_))
+    ));
+}
+
+#[test]
+fn subject_strings_split_at_the_first_slash_only() {
+    for subject in [
+        Subject::host(),
+        Subject::instance("vm-1"),
+        Subject::dataset("pool/example/deep"),
+        Subject::with_kind("node"),
+        Subject::with_id("rack", "fra/1"),
+    ] {
+        assert_eq!(
+            Subject::from_cloud_string(&subject.to_cloud_string()).expect("read back"),
+            subject
+        );
+        assert_eq!(round_trip(&subject), subject);
+    }
+    assert!(Subject::from_cloud_string("").is_err());
+    assert!(Subject::from_cloud_string("/vm-1").is_err());
+    assert!(Subject::new("", None).is_err());
+    assert!(Subject::new("a/b", None).is_err());
+}
+
+#[test]
+fn the_catalogue_validates_looks_up_and_checks_emitted_kinds() {
+    let catalogue = Catalogue::builtin();
+    catalogue
+        .validate()
+        .expect("the built-in catalogue validates");
+    assert!(catalogue.contains("instance.running"));
+    assert!(catalogue.contains("save.failed_restore"));
+    assert_eq!(
+        catalogue.get("node.silent").expect("planned").state,
+        EntryState::Planned
+    );
+    assert_eq!(catalogue.by_emitter("czfs").len(), 10);
+    assert_eq!(catalogue.by_emitter("cdct").len(), 6);
+    // every kind this crate's examples emit is catalogued
+    catalogue
+        .check_emitted(["instance.running", "disk.created", "node.recovered"])
+        .expect("all catalogued");
+    let missing = catalogue
+        .check_emitted(["instance.running", "rack.powered"])
+        .expect_err("one kind is not catalogued");
+    assert_eq!(
+        missing,
+        CatalogueError::Uncatalogued(vec!["rack.powered".to_owned()])
+    );
+    assert!(matches!(
+        catalogue.check_emitted(["Not A Kind"]),
+        Err(CatalogueError::BadQuery(_))
+    ));
+
+    let mut broken = Catalogue::new();
+    broken.add(CatalogueEntry::new("instance.running", "cwld", "channel"));
+    broken.add(CatalogueEntry::new("instance.running", "cwld", "channel"));
+    assert!(matches!(
+        broken.validate(),
+        Err(CatalogueError::DuplicateKind(_))
+    ));
+    let mut broken = Catalogue::new();
+    broken.add(CatalogueEntry::new("Not A Kind", "cwld", "channel"));
+    assert!(matches!(
+        broken.validate(),
+        Err(CatalogueError::InvalidKind(_))
+    ));
+    let mut broken = Catalogue::new();
+    broken.add(CatalogueEntry::new("instance.running", "", "channel"));
+    assert!(matches!(
+        broken.validate(),
+        Err(CatalogueError::EmptyField {
+            field: "emitter",
+            ..
+        })
+    ));
+
+    // the catalogue is data: it survives JSON as a whole
+    assert_eq!(round_trip(&catalogue), catalogue);
+}
+
+#[test]
+fn the_relay_schedule_is_bounded_and_the_decision_follows_the_reported_state() {
+    let policy = RetryPolicy::relay();
+    assert_eq!(policy.initial(), Duration::from_secs(2));
+    assert_eq!(policy.max_wait(), Duration::from_secs(64));
+    assert_eq!(policy.bound(), Duration::from_secs(300));
+    let waits: Vec<Duration> = policy.waits().collect();
+    assert_eq!(
+        waits.iter().map(|w| w.as_secs()).collect::<Vec<_>>(),
+        [2, 4, 8, 16, 32, 64, 64, 64, 46]
+    );
+    assert_eq!(
+        waits.iter().sum::<Duration>(),
+        Duration::from_secs(300),
+        "the schedule lands exactly on the bound"
+    );
+    assert_eq!(policy.wait_for(0), Duration::from_secs(2));
+    assert_eq!(policy.wait_for(5), Duration::from_secs(64));
+    assert_eq!(policy.wait_for(99), Duration::from_secs(64));
+
+    // the receiver reports the state: done, however early
+    assert_eq!(policy.decide(0, Duration::ZERO, true), Decision::Done);
+    assert_eq!(
+        policy.decide(3, Duration::from_secs(14), true),
+        Decision::Done
+    );
+    // no report yet: wait, cut to the bound
+    assert_eq!(
+        policy.decide(0, Duration::ZERO, false),
+        Decision::Wait(Duration::from_secs(2))
+    );
+    assert_eq!(
+        policy.decide(8, Duration::from_secs(254), false),
+        Decision::Wait(Duration::from_secs(46))
+    );
+    // the bound is reached: give up once, never extend it silently
+    assert_eq!(
+        policy.decide(9, Duration::from_secs(300), false),
+        Decision::GiveUp
+    );
+    assert_eq!(
+        policy.decide(9, Duration::from_secs(301), false),
+        Decision::GiveUp
+    );
+    // a reported state at the bound still counts as done
+    assert_eq!(
+        policy.decide(9, Duration::from_secs(300), true),
+        Decision::Done
+    );
+
+    // a small policy, checked by hand
+    let small = RetryPolicy::new(
+        Duration::from_secs(1),
+        Duration::from_secs(4),
+        Duration::from_secs(10),
+    )
+    .expect("a valid policy");
+    let waits: Vec<u64> = small.waits().map(|w| w.as_secs()).collect();
+    assert_eq!(waits, [1, 2, 4, 3]);
+
+    assert!(matches!(
+        RetryPolicy::new(
+            Duration::ZERO,
+            Duration::from_secs(1),
+            Duration::from_secs(10)
+        ),
+        Err(RetryError::InvalidWait { .. })
+    ));
+    assert!(matches!(
+        RetryPolicy::new(
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+            Duration::from_secs(10)
+        ),
+        Err(RetryError::InvalidWait { .. })
+    ));
+    assert!(matches!(
+        RetryPolicy::new(
+            Duration::from_secs(1),
+            Duration::from_secs(4),
+            Duration::ZERO
+        ),
+        Err(RetryError::ZeroBound)
+    ));
+    assert_eq!(RetryPolicy::default(), RetryPolicy::relay());
+}
