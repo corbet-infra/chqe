@@ -50,7 +50,9 @@ per-host sequence survives a restart — as the envelope did before, in `cdrv`.
   fields, exists/planned), with whole-catalogue validation, lookup, and a check an emitter runs over every kind it
   emits — a kind nobody declared fails its test instead of travelling unlisted. `Catalogue::builtin()` seeds the
   kinds the current emitters emit, plus the watchdog's planned kinds; fields nobody has recorded yet stay empty
-  rather than invented.
+  rather than invented. An entry may also state `confirmed_by` — how the emitter or a reader reads the state back
+  when the carrier alone is not the proof; it is absent (not `null`) where not recorded, so older catalogue JSON
+  reads and writes unchanged.
 - The **retry rule**: a sender knows the state it announced and retries, bounded and with a growing pause, until the
   receiver reports that state; the receiver converges on the newest pointer, never on the payload.
   `RetryPolicy::relay()` carries the landed numbers (first wait 2 s, doubling to 64 s, 300 s bound) and

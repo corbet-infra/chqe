@@ -447,6 +447,78 @@ fn the_catalogue_validates_looks_up_and_checks_emitted_kinds() {
 }
 
 #[test]
+fn a_catalogue_without_confirmed_by_serialises_byte_identically() {
+    // Old JSON (no `confirmed_by` key at all) must parse and re-serialise
+    // to the identical text, so stored catalogues and goldens do not change.
+    let old = r#"{"entries":[{"kind":"instance.running","emitter":"cwld","consumers":[],"carrier":"rust channel","severity":null,"payload_fields":[],"state":"exists"}]}"#;
+    let catalogue: Catalogue = serde_json::from_str(old).expect("an old catalogue reads");
+    assert_eq!(catalogue.entries[0].confirmed_by, None);
+    assert_eq!(
+        serde_json::to_string(&catalogue).expect("serialise"),
+        old,
+        "old JSON re-serialises byte-identically (no confirmed_by key invented)"
+    );
+    // the built-in catalogue, serialised, carries no confirmed_by key either
+    let builtin = serde_json::to_string(&Catalogue::builtin()).expect("serialise");
+    assert!(!builtin.contains("confirmed_by"));
+}
+
+#[test]
+fn a_catalogue_entry_with_confirmed_by_round_trips() {
+    let entry = CatalogueEntry::new("instance.running", "cwld", "channel").with_confirmed_by(
+        "the status read back from the forge (the state is the truth, the status its carrier)",
+    );
+    let text = serde_json::to_string(&entry).expect("serialise");
+    assert!(text.contains(r#""confirmed_by":"the status read back from the forge"#));
+    let back: CatalogueEntry = serde_json::from_str(&text).expect("reads back");
+    assert_eq!(back, entry);
+    let mut catalogue = Catalogue::new();
+    catalogue.add(entry);
+    catalogue
+        .validate()
+        .expect("a stated confirmation validates");
+    assert_eq!(round_trip(&catalogue), catalogue);
+}
+
+#[test]
+fn a_null_confirmed_by_parses_as_none_and_serialises_without_the_key() {
+    let text = r#"{"kind":"instance.running","emitter":"cwld","consumers":[],"carrier":"channel","severity":null,"payload_fields":[],"state":"exists","confirmed_by":null}"#;
+    let entry: CatalogueEntry = serde_json::from_str(text).expect("null parses");
+    assert_eq!(entry.confirmed_by, None);
+    let out = serde_json::to_string(&entry).expect("serialise");
+    assert!(
+        !out.contains("confirmed_by"),
+        "no key written for None: {out}"
+    );
+}
+
+#[test]
+fn validation_refuses_an_empty_or_whitespace_only_confirmed_by() {
+    for bad in ["", "   ", " \t\n "] {
+        let mut catalogue = Catalogue::new();
+        catalogue
+            .add(CatalogueEntry::new("instance.running", "cwld", "channel").with_confirmed_by(bad));
+        assert_eq!(
+            catalogue.validate(),
+            Err(CatalogueError::EmptyField {
+                kind: "instance.running".to_owned(),
+                field: "confirmed_by",
+            }),
+            "{bad:?} must be refused"
+        );
+    }
+    // a value with surrounding whitespace and real text is accepted as-is
+    let mut catalogue = Catalogue::new();
+    catalogue.add(
+        CatalogueEntry::new("instance.running", "cwld", "channel")
+            .with_confirmed_by("  the status read back  "),
+    );
+    catalogue
+        .validate()
+        .expect("non-empty after trim validates");
+}
+
+#[test]
 fn the_relay_schedule_is_bounded_and_the_decision_follows_the_reported_state() {
     let policy = RetryPolicy::relay();
     assert_eq!(policy.initial(), Duration::from_secs(2));

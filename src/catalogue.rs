@@ -62,6 +62,10 @@ pub struct CatalogueEntry {
     /// Whether the kind exists in code or is only planned.
     #[serde(default = "defaults_to_exists")]
     pub state: EntryState,
+    /// How the emitter or a reader reads the state back, when the carrier
+    /// alone is not the proof; `None` where not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_by: Option<String>,
 }
 
 fn defaults_to_exists() -> EntryState {
@@ -84,6 +88,7 @@ impl CatalogueEntry {
             severity: None,
             payload_fields: Vec::new(),
             state: EntryState::Exists,
+            confirmed_by: None,
         }
     }
 
@@ -105,6 +110,13 @@ impl CatalogueEntry {
     #[must_use]
     pub fn with_severity(mut self, severity: Severity) -> Self {
         self.severity = Some(severity);
+        self
+    }
+
+    /// This entry with how the emitter or a reader reads the state back.
+    #[must_use]
+    pub fn with_confirmed_by(mut self, confirmed_by: impl Into<String>) -> Self {
+        self.confirmed_by = Some(confirmed_by.into());
         self
     }
 }
@@ -305,6 +317,14 @@ impl Catalogue {
                 return Err(CatalogueError::EmptyField {
                     kind: entry.kind.clone(),
                     field: "carrier",
+                });
+            }
+            if let Some(confirmed_by) = &entry.confirmed_by
+                && confirmed_by.trim().is_empty()
+            {
+                return Err(CatalogueError::EmptyField {
+                    kind: entry.kind.clone(),
+                    field: "confirmed_by",
                 });
             }
         }
