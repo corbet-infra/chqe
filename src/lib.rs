@@ -38,16 +38,21 @@
 //! assert_eq!(event.id.as_str(), "host-a/1");
 //!
 //! // the sender retries, bounded, until the receiver reports the state
-//! let waits: Vec<_> = RetryPolicy::relay().waits().map(|w| w.as_secs()).collect();
+//! let policy = RetryPolicy::relay();
+//! let waits: Vec<_> = policy.waits().map(|w| w.as_secs()).collect();
 //! assert_eq!(waits, [2, 4, 8, 16, 32, 64, 64, 64, 46]);
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod catalogue;
 pub mod event;
 pub mod legacy;
+pub mod retry;
 
+pub use catalogue::{Catalogue, CatalogueEntry, CatalogueError, EntryState, PayloadField};
 pub use event::{
     Event, EventId, EventLog, InvalidKind, InvalidSeverity, InvalidSource, InvalidSubject,
     Severity, Source, Subject, Timestamp, TimestampError, TraceId, is_valid_kind,
 };
 pub use legacy::{ConversionError, LegacyEvent, LegacySource, LegacySubject};
+pub use retry::{Decision, RetryError, RetryPolicy};

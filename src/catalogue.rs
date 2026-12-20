@@ -1,0 +1,345 @@
+//! The catalogue's shape as data: every event kind that exists or is
+//! planned, who emits and consumes it, and how it travels.
+//!
+//! The catalogue is data, not code: it serialises to JSON, validates as a
+//! whole, and an emitter can run [`Catalogue::check_emitted`] over every
+//! kind it emits so a kind nobody declared fails its test instead of
+//! travelling unlisted. [`Catalogue::builtin`] seeds the entries the events
+//! cut recorded for the envelope's own kinds; fields the cut left UNKNOWN
+//! (a consumer nobody found, a payload shape nobody read) stay empty or
+//! unset — they are filled in as emitters take this crate, not invented
+//! here.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::{Severity, is_valid_kind};
+
+/// Whether a catalogue entry describes code that exists or a decision that
+/// is planned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryState {
+    /// Emitted by running code today.
+    Exists,
+    /// Named by a brief or a decision; nothing emits it yet.
+    Planned,
+}
+
+/// One field of a kind's payload, as far as it is known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayloadField {
+    /// The field name in the payload object.
+    pub name: String,
+    /// What the field carries, in the emitter's words.
+    pub description: String,
+}
+
+/// One catalogue entry: a kind and its edges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueEntry {
+    /// The dotted kind (`instance.running`, ...).
+    pub kind: String,
+    /// The emitting component's name (a [`crate::Source`] word).
+    pub emitter: String,
+    /// The consuming components, by name; empty where no consumer is known
+    /// yet (the cut records several as UNKNOWN).
+    #[serde(default)]
+    pub consumers: Vec<String>,
+    /// How the event travels today (`rust channel`, `cdct protocol`,
+    /// `json line on standard error`, ...).
+    pub carrier: String,
+    /// The urgency the emitter uses, when every emission uses one;
+    /// `null` where the cut recorded none.
+    #[serde(default)]
+    pub severity: Option<Severity>,
+    /// The payload fields, as far as known; empty means not recorded, not
+    /// "payload is empty".
+    #[serde(default)]
+    pub payload_fields: Vec<PayloadField>,
+    /// Whether the kind exists in code or is only planned.
+    #[serde(default = "defaults_to_exists")]
+    pub state: EntryState,
+}
+
+fn defaults_to_exists() -> EntryState {
+    EntryState::Exists
+}
+
+impl CatalogueEntry {
+    /// A bare entry: kind, emitter, carrier, exists; nothing else claimed.
+    #[must_use]
+    pub fn new(
+        kind: impl Into<String>,
+        emitter: impl Into<String>,
+        carrier: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: kind.into(),
+            emitter: emitter.into(),
+            consumers: Vec::new(),
+            carrier: carrier.into(),
+            severity: None,
+            payload_fields: Vec::new(),
+            state: EntryState::Exists,
+        }
+    }
+
+    /// This entry, planned rather than existing.
+    #[must_use]
+    pub fn planned(mut self) -> Self {
+        self.state = EntryState::Planned;
+        self
+    }
+
+    /// This entry with its consumers stated.
+    #[must_use]
+    pub fn with_consumers(mut self, consumers: &[&str]) -> Self {
+        self.consumers = consumers.iter().map(|c| (*c).to_owned()).collect();
+        self
+    }
+
+    /// This entry with the one severity every emission uses.
+    #[must_use]
+    pub fn with_severity(mut self, severity: Severity) -> Self {
+        self.severity = Some(severity);
+        self
+    }
+}
+
+/// The whole catalogue as data.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalogue {
+    /// Every entry, by kind.
+    pub entries: Vec<CatalogueEntry>,
+}
+
+/// Why a catalogue did not validate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogueError {
+    /// A kind that is not a dotted lowercase name.
+    InvalidKind(String),
+    /// The same kind twice.
+    DuplicateKind(String),
+    /// An empty emitter or carrier.
+    EmptyField {
+        /// The entry's kind.
+        kind: String,
+        /// Which field was empty.
+        field: &'static str,
+    },
+    /// An emitted kind with no entry.
+    Uncatalogued(Vec<String>),
+    /// A kind check asked about that is not a valid kind at all.
+    BadQuery(String),
+}
+
+impl fmt::Display for CatalogueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidKind(kind) => write!(f, "invalid catalogue kind {kind:?}"),
+            Self::DuplicateKind(kind) => write!(f, "kind {kind:?} appears twice in the catalogue"),
+            Self::EmptyField { kind, field } => {
+                write!(f, "catalogue entry {kind:?} has an empty {field}")
+            }
+            Self::Uncatalogued(kinds) => {
+                write!(
+                    f,
+                    "emitted kinds missing from the catalogue: {}",
+                    kinds.join(", ")
+                )
+            }
+            Self::BadQuery(kind) => write!(f, "invalid kind {kind:?}"),
+        }
+    }
+}
+
+impl std::error::Error for CatalogueError {}
+
+impl Catalogue {
+    /// An empty catalogue.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// The catalogue seeded from the events cut's envelope kinds: the
+    /// kinds the four current emitters emit (instance lifecycle and drift,
+    /// plan, job, admission/holder, GPU tenants, storage), plus the
+    /// watchdog's planned kinds. Consumers, severities and payload fields
+    /// are stated only where the cut records them; UNKNOWN stays empty.
+    #[must_use]
+    pub fn builtin() -> Self {
+        let chan = "rust channel and in-process stream";
+        let mut entries: Vec<CatalogueEntry> = Vec::new();
+        // instance lifecycle (clnx translates libvirt events; cwld emits)
+        for kind in [
+            "instance.defined",
+            "instance.starting",
+            "instance.running",
+            "instance.paused",
+            "instance.stopping",
+            "instance.stopped",
+            "instance.failed",
+            "instance.undefined",
+            "instance.drift",
+            "instance.dirty",
+            "instance.reset",
+            "instance.hard_stop",
+        ] {
+            entries.push(CatalogueEntry::new(kind, "cwld", chan));
+        }
+        entries[7].emitter = "clnx".to_owned();
+        // plan and CI job kinds (cwld)
+        for kind in [
+            "plan.started",
+            "plan.step_failed",
+            "plan.handoff_failed",
+            "plan.completed",
+            "plan.incomplete",
+            "job.started",
+            "job.finished",
+        ] {
+            entries.push(CatalogueEntry::new(
+                kind,
+                "cwld",
+                "return value of the plan executor",
+            ));
+        }
+        // admission, holder and GPU kinds (cdct protocol)
+        for kind in [
+            "admission.granted",
+            "holder.released",
+            "holder.reconciled",
+            "gpu.tenant_shed",
+            "gpu.tenant_restored",
+            "gpu.device_plugin_restart",
+        ] {
+            entries.push(CatalogueEntry::new(
+                kind,
+                "cdct",
+                "cdct protocol event message",
+            ));
+        }
+        // consumers stay empty here: the cut names clients for these rows
+        // without a crate that can be checked, and an empty list means
+        // "not recorded", which the emitter fills in when it takes cevt.
+        // storage kinds (czfs: one JSON line per event on standard error)
+        for kind in [
+            "dataset.converged",
+            "dataset.drift",
+            "disk.created",
+            "disk.reset",
+            "image.cloned",
+            "snapshot.created",
+            "layout.verified",
+            "layout.drift",
+            "save.removed",
+            "save.failed_restore",
+        ] {
+            entries.push(CatalogueEntry::new(
+                kind,
+                "czfs",
+                "one JSON line per event on standard error",
+            ));
+        }
+        // the watchdog's planned kinds (letter h; the heartbeat exists, the kinds do not)
+        for kind in ["node.silent", "node.power_cycle", "node.recovered"] {
+            entries.push(
+                CatalogueEntry::new(
+                    kind,
+                    "cnwd",
+                    "planned: carrier to be declared by the emitter",
+                )
+                .planned(),
+            );
+        }
+        Self { entries }
+    }
+
+    /// Add an entry; validation happens in [`Self::validate`] so a whole
+    /// catalogue is checked at once.
+    pub fn add(&mut self, entry: CatalogueEntry) {
+        self.entries.push(entry);
+    }
+
+    /// Every kind in the catalogue, in catalogue order.
+    pub fn kinds(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|e| e.kind.as_str())
+    }
+
+    /// The entry for a kind, if the catalogue has one.
+    #[must_use]
+    pub fn get(&self, kind: &str) -> Option<&CatalogueEntry> {
+        self.entries.iter().find(|e| e.kind == kind)
+    }
+
+    /// Whether the catalogue has an entry for a kind.
+    #[must_use]
+    pub fn contains(&self, kind: &str) -> bool {
+        self.get(kind).is_some()
+    }
+
+    /// Validate the whole catalogue: kinds are dotted lowercase names,
+    /// kinds are unique, and every entry names its emitter and carrier.
+    pub fn validate(&self) -> Result<(), CatalogueError> {
+        let mut seen = BTreeSet::new();
+        for entry in &self.entries {
+            if !is_valid_kind(&entry.kind) {
+                return Err(CatalogueError::InvalidKind(entry.kind.clone()));
+            }
+            if !seen.insert(entry.kind.clone()) {
+                return Err(CatalogueError::DuplicateKind(entry.kind.clone()));
+            }
+            if entry.emitter.is_empty() {
+                return Err(CatalogueError::EmptyField {
+                    kind: entry.kind.clone(),
+                    field: "emitter",
+                });
+            }
+            if entry.carrier.is_empty() {
+                return Err(CatalogueError::EmptyField {
+                    kind: entry.kind.clone(),
+                    field: "carrier",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The check an emitter runs over every kind it emits: each must be a
+    /// valid kind and have an entry. Returns the missing kinds, sorted, so
+    /// a failure names every gap at once.
+    pub fn check_emitted<'a>(
+        &self,
+        emitted: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), CatalogueError> {
+        let mut missing = BTreeSet::new();
+        for kind in emitted {
+            if !is_valid_kind(kind) {
+                return Err(CatalogueError::BadQuery(kind.to_owned()));
+            }
+            if !self.contains(kind) {
+                missing.insert(kind.to_owned());
+            }
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(CatalogueError::Uncatalogued(missing.into_iter().collect()))
+        }
+    }
+
+    /// The entries whose emitter is `source`, in catalogue order.
+    #[must_use]
+    pub fn by_emitter(&self, source: &str) -> Vec<&CatalogueEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.emitter == source)
+            .collect()
+    }
+}
