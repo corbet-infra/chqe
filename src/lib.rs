@@ -1,0 +1,53 @@
+//! The envelope library of the machines' events: the letter `e` (`chqe`) of
+//! the `chq` family.
+//!
+//! One event value crosses every boundary — from an emitter in a machine
+//! tool, over a socket or a log line, to whatever follows it. `cevt` defines
+//! that value once, in the [CloudEvents](https://cloudevents.io/) 1.0 JSON
+//! format, together with the three things that belong with it:
+//!
+//! - the envelope itself ([`Event`], [`EventLog`]): who emitted it, when,
+//!   about what, how urgent, in which order, with what payload;
+//! - a lossless conversion to and from the wire shape the envelope had in
+//!   `cdrv` before this crate existed ([`LegacyEvent`]), so every event the
+//!   current emitters can express maps across without loss;
+//! - the catalogue's shape as data ([`Catalogue`]): which kinds exist, who
+//!   emits and consumes them, and how they travel;
+//! - the retry rule as a pure policy ([`RetryPolicy`]): an event is a hint,
+//!   the state is the truth, and a sender retries with a growing pause,
+//!   bounded, until the receiver reports the state it announced.
+//!
+//! `cevt` does no I/O, reads no clock and starts no threads. An emitter owns
+//! its clock, its sending and its persisted sequence seed; a receiver owns
+//! the reported state. The library only carries values and decides pure
+//! questions over them.
+//!
+//! ```
+//! use cevt::{EventLog, RetryPolicy, Severity, Source, Subject, Timestamp};
+//! use serde_json::json;
+//!
+//! let mut log = EventLog::new("host-a", Source::CDCT, 1);
+//! let event = log.emit(
+//!     Timestamp::from_secs(1_700_000_000),
+//!     "instance.running",
+//!     Subject::instance("example-vm"),
+//!     Severity::Info,
+//!     json!({"vcpus": 8}),
+//! );
+//! assert_eq!(event.seq, 1);
+//! assert_eq!(event.id.as_str(), "host-a/1");
+//!
+//! // the sender retries, bounded, until the receiver reports the state
+//! let waits: Vec<_> = RetryPolicy::relay().waits().map(|w| w.as_secs()).collect();
+//! assert_eq!(waits, [2, 4, 8, 16, 32, 64, 64, 64, 46]);
+//! ```
+#![forbid(unsafe_code)]
+
+pub mod event;
+pub mod legacy;
+
+pub use event::{
+    Event, EventId, EventLog, InvalidKind, InvalidSeverity, InvalidSource, InvalidSubject,
+    Severity, Source, Subject, Timestamp, TimestampError, TraceId, is_valid_kind,
+};
+pub use legacy::{ConversionError, LegacyEvent, LegacySource, LegacySubject};
