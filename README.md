@@ -1,0 +1,105 @@
+# chqe
+
+<!-- ccid:security:begin (rendered by ccid render; do not edit by hand) -->
+**Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
+<!-- ccid:security:end -->
+
+Events: the machines' events as code. This repository is the letter `e` of the `chq` family (the machines and what
+runs them). It holds packages; each keeps its own directory, its own licence files and its own manifest. Today there
+is one, at the repository root.
+
+| Package | Kind | What | Where | Consumer |
+|---|---|---|---|---|
+| `cevt` | Rust crate: library, no binaries | The one event envelope in the CloudEvents 1.0 JSON format, a lossless conversion to and from the envelope's earlier wire shape, the catalogue of the machines' events as data, and the retry rule as a pure policy. No I/O, no clock reads, no threads | `.` (`src/`, `tests/`) | the machine tools that emit or follow events today in `cdrv`'s envelope (the conductor, the workload runtime, the storage component and the Linux driver), and later the `cid` and `cot` families, each as a git dependency |
+
+## `cevt`
+
+One event value crosses every boundary — from an emitter in a machine tool, over a socket or a log line, to whatever
+follows it. `cevt` defines that value once.
+
+**Input.** Values handed in by an emitter in-process: host, source, dotted kind, subject, severity, payload, an
+optional trace; catalogue entries as JSON data; elapsed time and attempt counts for the retry decision.
+
+**Output.** One event value whose serde form is a CloudEvents 1.0 JSON event; a conversion to and from the earlier
+wire shape; catalogue validation and lookup; a bounded retry schedule. Sending, storing and timing belong to the
+caller; the reported state of the receiver is the truth the sender retries against.
+
+**Where it runs.** Inside every emitter and consumer process that takes `cevt` as a dependency. **State.** None of
+its own. An `EventLog` holds the host, the source and the next sequence number, seedable from persisted state so the
+per-host sequence survives a restart — as the envelope did before, in `cdrv`.
+
+### What it carries
+
+- The envelope: `id`, `at`, `host`, `source`, `kind`, `subject`, `severity`, `seq`, `data`, `trace`. On the wire
+  these are the CloudEvents attributes `id`, `time`, `source`, `type`, `subject`, `data`, plus the extension
+  attributes `host`, `seq`, `severity` and `traceid`; `specversion` is always `"1.0"`. `time` is RFC 3339 at
+  millisecond precision, written and read back exactly.
+- An **open source**: a plain name, so any family emits under its own name with no crate change. The seven names in
+  use today (`cdct`, `cwld`, `czfs`, `clnx`, `cbsd`, `cdwn`, `cwnt`) are constants, and the storage component's old
+  name `cdsk` still reads as `czfs`.
+- An **open subject**: `{kind, id}`. The six shapes in use today have named constructors (`instance`, `holder`,
+  `device`, `dataset`, `tenant`, and `host` with no id); a family's own subject kind is one call. On the wire the
+  subject is `host`, `<kind>`, or `<kind>/<id>`, split at the first `/` on read, so an id may contain `/`.
+- The **earlier shape**, losslessly: `LegacyEvent` carries the envelope exactly as `cdrv` writes it today (closed
+  source and subject, transparent millisecond `at`, `trace` always present). Every event the current emitters can
+  express converts there and back without loss, proven against a golden corpus produced by the real `cdrv` crate —
+  the crate itself takes no dependency on `cdrv`; the direction stays from the library letter to this one. An open
+  source or subject kind the closed shape cannot name is refused, never dropped; a caller may state the legacy word
+  to use explicitly.
+- The **catalogue as data**: `Catalogue`/`CatalogueEntry` (kind, emitter, consumers, carrier, severity, payload
+  fields, exists/planned), with whole-catalogue validation, lookup, and a check an emitter runs over every kind it
+  emits — a kind nobody declared fails its test instead of travelling unlisted. `Catalogue::builtin()` seeds the
+  kinds the current emitters emit, plus the watchdog's planned kinds; fields nobody has recorded yet stay empty
+  rather than invented.
+- The **retry rule**: a sender knows the state it announced and retries, bounded and with a growing pause, until the
+  receiver reports that state; the receiver converges on the newest pointer, never on the payload.
+  `RetryPolicy::relay()` carries the landed numbers (first wait 2 s, doubling to 64 s, 300 s bound) and
+  `decide()` answers from elapsed time, attempts and the reported state alone. No sleeping, no I/O.
+
+### Use
+
+```rust
+use cevt::{EventLog, RetryPolicy, Severity, Source, Subject, Timestamp};
+use serde_json::json;
+
+let mut log = EventLog::new("host-a", Source::from_name(Source::CDCT), 1);
+let event = log.emit(
+    Timestamp::from_secs(1_700_000_000),
+    "instance.running",
+    Subject::instance("example-vm"),
+    Severity::Info,
+    json!({"vcpus": 8}),
+);
+let waits: Vec<_> = RetryPolicy::relay().waits().map(|w| w.as_secs()).collect();
+assert_eq!((event.seq, waits.len()), (1, 9));
+```
+
+Take it as a git dependency on this repository's `main` (no revision pins
+between our own pieces):
+
+```toml
+cevt = { git = "https://git.corbet.ch/corbet-infra/chqe.git", branch = "main" }
+```
+
+## Checks and releases
+
+`.ci/ccid.toml` declares every check (rendered with `ccid render`; the
+generated files are never edited by hand). The `verify` job runs
+`cargo fmt`, `cargo test` and `cargo clippy` with warnings denied, plus the
+file-name check `portable-paths` that ccid adds. Locally:
+
+```sh
+cargo fmt --check
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+`cevt` is a library and has no release: nothing is built or published when
+it changes.
+
+The generated `.forgejo/workflows/` files are not in this repository yet:
+`ccid render` must run first (the dispatcher does it after review).
+
+## Licences
+
+`LGPL-3.0-only WITH LGPL-3.0-linking-exception`. See `LICENSE`.

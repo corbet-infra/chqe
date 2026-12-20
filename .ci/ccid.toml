@@ -1,0 +1,19 @@
+schema = 1
+project = "chqe"
+
+[render]
+render_schema = 3
+
+# Formatting, Clippy with warnings denied, and the tests (envelope, CloudEvents
+# wire form, the lossless conversion against the pre-cevt golden corpus, the
+# catalogue and the retry policy). The crate has no I/O and no clock reads, so
+# the checks need nothing but the Rust toolchain.
+[checks.test]
+kind = "cargo"
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["test"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
