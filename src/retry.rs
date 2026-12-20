@@ -1,7 +1,7 @@
 //! The retry rule as a pure policy: an event is a hint, the state is the
 //! truth.
 //!
-//! The rule, as settled 2026-12-18 and recorded in the events cut: a sender
+//! The rule, as settled and recorded in the events cut: a sender
 //! knows the state it announced and retries, bounded and with a growing
 //! pause, until the receiver reports that state. The receiver converges on
 //! the newest pointer, never on the payload — so what is retried is the

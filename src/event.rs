@@ -250,7 +250,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// The component that emitted an event: an open name, not a closed set.
 ///
 /// A plain string, so any family can emit under its own name without a crate
-/// change. The seven names in use today are constants; the pre-2026-12-04
+/// change. The seven names in use today are constants; the earlier
 /// name of the storage component, `cdsk`, is still read and normalised to
 /// `czfs`, exactly as the closed enum read it before.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -276,8 +276,8 @@ impl Source {
     pub const CDCT: &'static str = "cdct";
     /// The workload runtime.
     pub const CWLD: &'static str = "cwld";
-    /// The storage component (read as `cdsk` before 2026-12-04; that name is
-    /// still accepted and normalised to this one).
+    /// The storage component (the earlier name `cdsk` is still accepted
+    /// and normalised to this one).
     pub const CZFS: &'static str = "czfs";
     /// The Linux driver.
     pub const CLNX: &'static str = "clnx";
