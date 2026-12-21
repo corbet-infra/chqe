@@ -18,6 +18,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 /// Why a retry policy cannot be built as stated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RetryError {
@@ -177,10 +179,164 @@ impl RetryPolicy {
             None => Decision::GiveUp,
         }
     }
+
+    /// The wait before attempt `n`, scaled by a deterministic jitter.
+    ///
+    /// `unit_sample` is the caller's sample in `0.0..=1.0` (NaN counts as
+    /// `0.5`, i.e. no offset). It maps linearly to `-pct..=+pct` of the base
+    /// wait, where `pct` is `max_jitter_pct` clamped to `0..=50`. The
+    /// result is clamped to at least 1 ms (or the base wait, when the base
+    /// is smaller) and at most what remains of the bound, so it never
+    /// spins at zero and never passes the bound. Returns `None` once
+    /// `elapsed` reaches the bound.
+    #[must_use]
+    pub fn jittered_wait(
+        &self,
+        attempt: u32,
+        elapsed: Duration,
+        max_jitter_pct: u8,
+        unit_sample: f64,
+    ) -> Option<Duration> {
+        if elapsed >= self.bound {
+            return None;
+        }
+        let base = self.wait_for(attempt);
+        let pct = f64::from(max_jitter_pct.min(50));
+        let sample = if unit_sample.is_nan() {
+            0.5
+        } else {
+            unit_sample.clamp(0.0, 1.0)
+        };
+        let factor = 1.0 + (sample * 2.0 - 1.0) * pct / 100.0;
+        let base_ns = base.as_nanos();
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let jittered_ns = (base_ns as f64 * factor).round() as u128;
+        let remaining = self.bound - elapsed;
+        let floor = base.min(Duration::from_millis(1));
+        Some(
+            Duration::from_nanos(u64::try_from(jittered_ns).unwrap_or(u64::MAX))
+                .clamp(floor, remaining),
+        )
+    }
 }
 
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self::relay()
+    }
+}
+
+/// Clock and wait boundary for [`run_until_confirmed`].
+pub trait RetryClock {
+    /// Time elapsed since the confirmation wait started.
+    fn elapsed(&self) -> Duration;
+    /// Advance / pause for `duration`.
+    fn sleep(&mut self, duration: Duration);
+}
+
+/// Work whose retry bound expired before the receiver reported the announced state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exhausted<T> {
+    /// The state the sender announced and waited for.
+    pub announced: T,
+    /// The last state the receiver reported, if any read succeeded.
+    pub last_reported: Option<T>,
+    /// How many re-pokes were sent after the initial announcement.
+    pub attempts: u32,
+    /// Total elapsed milliseconds when the bound expired.
+    pub elapsed_ms: u64,
+}
+
+/// Outcome of [`run_until_confirmed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome<T> {
+    /// Receiver reported the announced state.
+    Confirmed {
+        /// How many re-pokes were sent before confirmation.
+        attempts: u32,
+        /// Total elapsed time when confirmed.
+        elapsed: Duration,
+    },
+    /// A newer announcement superseded this wait; caller stopped cleanly.
+    Superseded {
+        /// Attempts spent before supersession.
+        attempts: u32,
+        /// Elapsed time when superseded.
+        elapsed: Duration,
+    },
+    /// Bound expired; exhausted work is returned so the caller keeps and exposes it.
+    Exhausted(Exhausted<T>),
+}
+
+/// What the state reader saw on one check in [`run_until_confirmed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckState<T> {
+    /// The receiver reported state `T`; confirmed when it equals the announced state.
+    Reported(T),
+    /// Transient read miss; keep retrying until the bound.
+    Unavailable,
+    /// A newer announcement took over; stop immediately.
+    Superseded,
+}
+
+/// Wait until the receiver reports `announced`, poking again between reads.
+///
+/// The loop sleeps for each wait from `policy`, reads the reported state,
+/// and pokes again when it does not match. It stops cleanly when a newer
+/// announcement supersedes this one, and returns the [`Exhausted`] work
+/// (never dropped silently) when the policy's bound expires.
+pub fn run_until_confirmed<T, C, R, P>(
+    policy: &RetryPolicy,
+    announced: T,
+    clock: &mut C,
+    mut read_state: R,
+    mut poke: P,
+) -> RunOutcome<T>
+where
+    T: PartialEq,
+    C: RetryClock,
+    R: FnMut() -> CheckState<T>,
+    P: FnMut(u32),
+{
+    let mut attempts = 0u32;
+    let mut last_reported: Option<T> = None;
+    loop {
+        let elapsed = clock.elapsed();
+        let Some(wait) = policy.next_wait(attempts, elapsed) else {
+            return RunOutcome::Exhausted(Exhausted {
+                announced,
+                last_reported,
+                attempts,
+                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            });
+        };
+        clock.sleep(wait);
+        match read_state() {
+            CheckState::Superseded => {
+                return RunOutcome::Superseded {
+                    attempts,
+                    elapsed: clock.elapsed(),
+                };
+            }
+            CheckState::Reported(state) if state == announced => {
+                return RunOutcome::Confirmed {
+                    attempts,
+                    elapsed: clock.elapsed(),
+                };
+            }
+            CheckState::Reported(state) => last_reported = Some(state),
+            CheckState::Unavailable => {}
+        }
+        if clock.elapsed() >= policy.bound() {
+            let elapsed = clock.elapsed();
+            return RunOutcome::Exhausted(Exhausted {
+                announced,
+                last_reported,
+                attempts,
+                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+        attempts = attempts.saturating_add(1);
+        poke(attempts);
     }
 }

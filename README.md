@@ -59,7 +59,11 @@ per-host sequence survives a restart — as the envelope did before, in `cdrv`.
 - The **retry rule**: a sender knows the state it announced and retries, bounded and with a growing pause, until the
   receiver reports that state; the receiver converges on the newest pointer, never on the payload.
   `RetryPolicy::relay()` carries the landed numbers (first wait 2 s, doubling to 64 s, 300 s bound) and
-  `decide()` answers from elapsed time, attempts and the reported state alone. No sleeping, no I/O.
+  `decide()` answers from elapsed time, attempts and the reported state alone. `jittered_wait()` scales a wait by a
+  deterministic, caller-supplied sample within the bound. `run_until_confirmed()` drives the loop over a caller-supplied
+  `RetryClock` (real sleeping in production, a virtual clock in tests) with a state-reader and re-poke callback, and
+  returns `Exhausted` work — announced state, last reported state, attempts and elapsed time — instead of dropping it
+  when the bound expires. No sleeping, no I/O, no clock reads of its own.
 
 ### Use
 

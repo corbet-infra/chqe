@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use cevt::{
-    Catalogue, CatalogueEntry, CatalogueError, ConversionError, Decision, EntryState, Event,
-    EventId, EventLog, LegacyEvent, LegacySource, LegacySubject, MACHINES_JSON, RetryError,
-    RetryPolicy, Severity, Source, Subject, Timestamp, TraceId, is_valid_kind,
+    Catalogue, CatalogueEntry, CatalogueError, CheckState, ConversionError, Decision, EntryState,
+    Event, EventId, EventLog, Exhausted, LegacyEvent, LegacySource, LegacySubject, MACHINES_JSON,
+    RetryClock, RetryError, RetryPolicy, RunOutcome, Severity, Source, Subject, Timestamp, TraceId,
+    is_valid_kind, run_until_confirmed,
 };
 use serde_json::{Value, json};
 
@@ -1110,4 +1111,197 @@ fn validation_refuses_empty_or_whitespace_optional_metadata_fields() {
     catalogue.add(rich);
     catalogue.validate().expect("rich entry validates");
     assert_eq!(round_trip(&catalogue), catalogue);
+}
+
+struct FakeClock {
+    elapsed: Duration,
+}
+
+impl FakeClock {
+    fn new() -> Self {
+        Self {
+            elapsed: Duration::ZERO,
+        }
+    }
+}
+
+impl RetryClock for FakeClock {
+    fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        self.elapsed += duration;
+    }
+}
+
+#[test]
+fn run_until_confirmed_confirms_after_two_repokes() {
+    let policy = RetryPolicy::relay();
+    let mut clock = FakeClock::new();
+    let mut reads = [
+        CheckState::Reported("booting"),
+        CheckState::Unavailable,
+        CheckState::Reported("running"),
+    ]
+    .into_iter();
+    let mut pokes = Vec::new();
+    let outcome = run_until_confirmed(
+        &policy,
+        "running",
+        &mut clock,
+        || reads.next().expect("enough reads"),
+        |attempt| pokes.push(attempt),
+    );
+    assert_eq!(pokes, [1, 2]);
+    assert_eq!(
+        outcome,
+        RunOutcome::Confirmed {
+            attempts: 2,
+            elapsed: Duration::from_secs(14),
+        }
+    );
+}
+
+#[test]
+fn run_until_confirmed_first_read_confirmation_needs_no_repoke() {
+    let policy = RetryPolicy::relay();
+    let mut clock = FakeClock::new();
+    let mut pokes = 0u32;
+    let outcome = run_until_confirmed(
+        &policy,
+        "running",
+        &mut clock,
+        || CheckState::Reported("running"),
+        |_| pokes += 1,
+    );
+    assert_eq!(pokes, 0);
+    assert_eq!(
+        outcome,
+        RunOutcome::Confirmed {
+            attempts: 0,
+            elapsed: Duration::from_secs(2),
+        }
+    );
+}
+
+#[test]
+fn run_until_confirmed_superseded_stops_mid_wait() {
+    let policy = RetryPolicy::relay();
+    let mut clock = FakeClock::new();
+    let mut reads = [CheckState::Reported("booting"), CheckState::Superseded].into_iter();
+    let mut pokes = Vec::new();
+    let outcome = run_until_confirmed(
+        &policy,
+        "running",
+        &mut clock,
+        || reads.next().expect("enough reads"),
+        |attempt| pokes.push(attempt),
+    );
+    assert_eq!(pokes, [1]);
+    assert_eq!(
+        outcome,
+        RunOutcome::Superseded {
+            attempts: 1,
+            elapsed: Duration::from_secs(6),
+        }
+    );
+}
+
+#[test]
+fn run_until_confirmed_exhausted_at_relay_bound_keeps_work() {
+    let policy = RetryPolicy::relay();
+    let mut clock = FakeClock::new();
+    let mut pokes = Vec::new();
+    let outcome = run_until_confirmed(
+        &policy,
+        "running",
+        &mut clock,
+        || CheckState::Reported("booting"),
+        |attempt| pokes.push(attempt),
+    );
+    let expected = Exhausted {
+        announced: "running",
+        last_reported: Some("booting"),
+        attempts: 8,
+        elapsed_ms: 300_000,
+    };
+    assert_eq!(outcome, RunOutcome::Exhausted(expected.clone()));
+    assert_eq!(pokes, [1, 2, 3, 4, 5, 6, 7, 8]);
+    let owned = Exhausted {
+        announced: "running".to_owned(),
+        last_reported: Some("booting".to_owned()),
+        attempts: 8,
+        elapsed_ms: 300_000,
+    };
+    assert_eq!(round_trip(&owned), owned);
+}
+
+#[test]
+fn jittered_wait_stays_within_bound_and_never_returns_zero() {
+    let policy = RetryPolicy::relay();
+    assert_eq!(
+        policy.jittered_wait(0, Duration::ZERO, 10, 0.0),
+        Some(Duration::from_millis(1800))
+    );
+    assert_eq!(
+        policy.jittered_wait(0, Duration::ZERO, 10, 0.5),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        policy.jittered_wait(0, Duration::ZERO, 10, 1.0),
+        Some(Duration::from_millis(2200))
+    );
+    // Out-of-range samples and a NaN fold to the clamped endpoints / centre.
+    assert_eq!(
+        policy.jittered_wait(0, Duration::ZERO, 10, -3.0),
+        Some(Duration::from_millis(1800))
+    );
+    assert_eq!(
+        policy.jittered_wait(0, Duration::ZERO, 10, 99.0),
+        Some(Duration::from_millis(2200))
+    );
+    assert_eq!(
+        policy.jittered_wait(0, Duration::ZERO, 10, f64::NAN),
+        Some(Duration::from_secs(2))
+    );
+    // A percentage above 50 clamps to 50, and the last wait is cut to the bound.
+    assert_eq!(
+        policy.jittered_wait(0, Duration::ZERO, 200, 1.0),
+        Some(Duration::from_secs(3))
+    );
+    assert_eq!(
+        policy.jittered_wait(8, Duration::from_secs(254), 50, 1.0),
+        Some(Duration::from_secs(46))
+    );
+    assert_eq!(
+        policy.jittered_wait(0, Duration::from_secs(300), 10, 0.5),
+        None
+    );
+
+    // The scaled result is always positive and never passes the bound.
+    for attempt in 0..12 {
+        for sample in [0.0, 0.25, 0.5, 0.75, 1.0, f64::NAN] {
+            let elapsed = Duration::from_secs(u64::from(attempt) * 10);
+            if let Some(wait) = policy.jittered_wait(attempt, elapsed, 50, sample) {
+                assert!(wait > Duration::ZERO, "wait for attempt {attempt}");
+                assert!(
+                    elapsed + wait <= policy.bound(),
+                    "attempt {attempt}, sample {sample}"
+                );
+            }
+        }
+    }
+
+    // A base below 1 ms keeps the base as its floor, never zero.
+    let tiny = RetryPolicy::new(
+        Duration::from_micros(500),
+        Duration::from_millis(1),
+        Duration::from_secs(1),
+    )
+    .expect("a valid policy");
+    assert_eq!(
+        tiny.jittered_wait(0, Duration::ZERO, 50, 0.0),
+        Some(Duration::from_micros(500))
+    );
 }

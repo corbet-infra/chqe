@@ -59,4 +59,7 @@ pub use event::{
     Severity, Source, Subject, Timestamp, TimestampError, TraceId, is_valid_kind,
 };
 pub use legacy::{ConversionError, LegacyEvent, LegacySource, LegacySubject};
-pub use retry::{Decision, RetryError, RetryPolicy};
+pub use retry::{
+    CheckState, Decision, Exhausted, RetryClock, RetryError, RetryPolicy, RunOutcome,
+    run_until_confirmed,
+};
