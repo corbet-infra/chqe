@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "kind": "node..power",
+      "emitter": "cnwd",
+      "consumers": [
+        "cotl"
+      ],
+      "carrier": "events file of the watchdog (JSON Lines)",
+      "severity": "warn",
+      "payload_fields": [
+        {
+          "name": "node",
+          "description": "the node that was cycled"
+        },
+        {
+          "name": "attempt",
+          "description": "attempt number, from 1"
+        }
+      ],
+      "state": "soon",
+      "ownership": "chqh",
+      "ordering_scope": "per events file",
+      "examples": [
+        {
+          "node": "node-1",
+          "attempt": 1
+        }
+      ]
+    }
+  ]
+}

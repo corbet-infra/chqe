@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The catalogue of the machines' events",
+  "description": "chqe/catalogue/machines.json as cevt::Catalogue reads it. The same shape is used by other families for their own catalogue.",
+  "type": "object",
+  "properties": {
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z](?:[a-z0-9_-]|\\.(?!\\.|$))*$"
+          },
+          "emitter": {
+            "type": "string",
+            "minLength": 1
+          },
+          "consumers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "carrier": {
+            "type": "string",
+            "minLength": 1
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "warn",
+              "error"
+            ]
+          },
+          "payload_fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "name",
+                "description"
+              ]
+            }
+          },
+          "state": {
+            "enum": [
+              "exists",
+              "planned"
+            ]
+          },
+          "confirmed_by": {
+            "type": "string"
+          },
+          "ownership": {
+            "type": "string"
+          },
+          "sensitivity": {
+            "type": "string"
+          },
+          "ordering_scope": {
+            "type": "string"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "emitter",
+          "carrier",
+          "payload_fields"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "entries"
+  ]
+}

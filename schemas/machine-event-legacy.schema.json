@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One event in the wire shape before cevt",
+  "description": "Read by Event::from_json_dual; written while a producer still runs with the legacy wire. Closed source list.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "at": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "host": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "enum": [
+        "cdct",
+        "cwld",
+        "czfs",
+        "cdsk",
+        "clnx",
+        "cbsd",
+        "cdwn",
+        "cwnt"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "pattern": "^[a-z](?:[a-z0-9_-]|\\.(?!\\.|$))*$"
+    },
+    "subject": {
+      "oneOf": [
+        {
+          "const": "host"
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "maxProperties": 1
+        }
+      ]
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "warn",
+        "error"
+      ]
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "data": {},
+    "trace": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "at",
+    "host",
+    "source",
+    "kind",
+    "subject",
+    "severity",
+    "seq"
+  ]
+}

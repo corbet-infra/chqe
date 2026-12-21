@@ -1,0 +1,16 @@
+{
+  "specversion": "1.0",
+  "id": "host-a/42",
+  "source": "netevents",
+  "type": "net.link",
+  "subject": "unit/example-routes.service",
+  "time": "2026-12-21T20:15:30.123Z",
+  "host": "host-a",
+  "seq": 42,
+  "severity": "info",
+  "datacontenttype": "application/json",
+  "data": {
+    "unit": "example-routes.service",
+    "line": "2: eth0 state UP"
+  }
+}

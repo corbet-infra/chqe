@@ -1,0 +1,16 @@
+{
+  "id": "host-a/7",
+  "at": 1700000000001,
+  "host": "host-a",
+  "source": "cdct",
+  "kind": "holder.granted",
+  "subject": {
+    "instance": "example-vm"
+  },
+  "severity": "info",
+  "seq": 7,
+  "data": {
+    "kernel": "guest"
+  },
+  "trace": null
+}

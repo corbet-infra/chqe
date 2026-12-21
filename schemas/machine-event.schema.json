@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One event of a machine (CloudEvents 1.0 JSON)",
+  "description": "The wire shape of cevt::Event (chqe/src/event.rs). One object per line in a file or stream.",
+  "type": "object",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^.+/[0-9]+$"
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z](?:[a-z0-9_-]|\\.(?!\\.|$))*$"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^(host|[^/]+(/.+)?)$"
+    },
+    "time": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "host": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "warn",
+        "error"
+      ]
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "data": {},
+    "traceid": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "host",
+    "seq",
+    "severity",
+    "datacontenttype",
+    "data"
+  ]
+}

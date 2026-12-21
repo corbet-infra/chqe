@@ -92,6 +92,20 @@ between our own pieces):
 cevt = { git = "https://git.corbet.ch/corbet-infra/chqe.git", branch = "main" }
 ```
 
+### Schemas
+
+The shapes a reader or writer in another language needs are JSON Schemas (draft 2020-12) in `schemas/`, each with
+one accepted and one refused file in `examples/`; `tests/schemas.rs` holds the crate to them.
+
+| Schema | What it describes |
+|---|---|
+| `machine-event` | one event as `cevt::Event` writes it, one per line in a file or stream |
+| `machine-event-legacy` | the earlier wire shape `cevt` still reads and can still write |
+| `event-catalogue` | `catalogue/machines.json`, and any catalogue of the same shape |
+
+One value falls outside: a legacy event whose subject has an empty id (`{"dataset":""}`) is carried as
+`dataset/`, so that nothing is lost, and the `machine-event` schema refuses that subject.
+
 ## Checks and releases
 
 `.ci/ccid.toml` declares every check (rendered with `ccid render`; the
