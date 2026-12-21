@@ -1016,7 +1016,11 @@ fn catalogue_to_markdown_is_deterministic_complete_and_escapes_cells() {
     assert!(first.contains("|---|---|---|---|---|---|\n"));
 
     for entry in &machines.entries {
-        let row_prefix = format!("| `{}` | `{}` |", entry.kind, entry.emitter);
+        let mut emitters = format!("`{}`", entry.emitter);
+        if !entry.also_emitted_by.is_empty() {
+            emitters += &format!(", also `{}`", entry.also_emitted_by.join("`, `"));
+        }
+        let row_prefix = format!("| `{}` | {emitters} |", entry.kind);
         let row = first
             .lines()
             .find(|line| line.starts_with(&row_prefix))

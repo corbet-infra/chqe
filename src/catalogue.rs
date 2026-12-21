@@ -49,6 +49,9 @@ pub struct CatalogueEntry {
     pub kind: String,
     /// The emitting component's name (a [`crate::Source`] word).
     pub emitter: String,
+    /// Further components that emit the same kind; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_emitted_by: Vec<String>,
     /// The consuming components, by name; empty where no consumer is known
     /// yet (the cut records several as UNKNOWN).
     #[serde(default)]
@@ -106,6 +109,7 @@ impl CatalogueEntry {
         Self {
             kind: kind.into(),
             emitter: emitter.into(),
+            also_emitted_by: Vec::new(),
             consumers: Vec::new(),
             carrier: carrier.into(),
             severity: None,
@@ -123,6 +127,13 @@ impl CatalogueEntry {
     #[must_use]
     pub fn planned(mut self) -> Self {
         self.state = EntryState::Planned;
+        self
+    }
+
+    /// This entry with the further components that emit the kind.
+    #[must_use]
+    pub fn with_also_emitted_by(mut self, emitters: &[&str]) -> Self {
+        self.also_emitted_by = emitters.iter().map(|e| (*e).to_owned()).collect();
         self
     }
 
@@ -205,6 +216,13 @@ pub enum CatalogueError {
     InvalidKind(String),
     /// The same kind twice.
     DuplicateKind(String),
+    /// An entry that names one emitter twice.
+    RepeatedEmitter {
+        /// The entry's kind.
+        kind: String,
+        /// The repeated name.
+        emitter: String,
+    },
     /// An empty required field or a whitespace-only optional metadata field.
     EmptyField {
         /// The entry's kind.
@@ -232,6 +250,12 @@ impl fmt::Display for CatalogueError {
         match self {
             Self::InvalidKind(kind) => write!(f, "invalid catalogue kind {kind:?}"),
             Self::DuplicateKind(kind) => write!(f, "kind {kind:?} appears twice in the catalogue"),
+            Self::RepeatedEmitter { kind, emitter } => {
+                write!(
+                    f,
+                    "catalogue entry {kind:?} names emitter {emitter:?} twice"
+                )
+            }
             Self::EmptyField { kind, field } => {
                 write!(f, "catalogue entry {kind:?} has an empty {field}")
             }
@@ -297,6 +321,10 @@ impl Catalogue {
             "instance.hard_stop",
         ] {
             entries.push(CatalogueEntry::new(kind, "cwld", chan));
+        }
+        // the driver emits the lifecycle kinds as well as the runtime
+        for index in [0, 1, 2, 4, 5, 6] {
+            entries[index].also_emitted_by = vec!["clnx".to_owned()];
         }
         // paused and undefined come from the driver alone
         entries[3].emitter = "clnx".to_owned();
@@ -408,6 +436,21 @@ impl Catalogue {
                     field: "emitter",
                 });
             }
+            let mut emitters = BTreeSet::from([entry.emitter.as_str()]);
+            for emitter in &entry.also_emitted_by {
+                if emitter.trim().is_empty() {
+                    return Err(CatalogueError::EmptyField {
+                        kind: entry.kind.clone(),
+                        field: "also_emitted_by",
+                    });
+                }
+                if !emitters.insert(emitter) {
+                    return Err(CatalogueError::RepeatedEmitter {
+                        kind: entry.kind.clone(),
+                        emitter: emitter.clone(),
+                    });
+                }
+            }
             if entry.carrier.is_empty() {
                 return Err(CatalogueError::EmptyField {
                     kind: entry.kind.clone(),
@@ -498,12 +541,13 @@ impl Catalogue {
         }
     }
 
-    /// The entries whose emitter is `source`, in catalogue order.
+    /// The entries that `source` emits, as the emitter or as one of the
+    /// further ones, in catalogue order.
     #[must_use]
     pub fn by_emitter(&self, source: &str) -> Vec<&CatalogueEntry> {
         self.entries
             .iter()
-            .filter(|e| e.emitter == source)
+            .filter(|e| e.emitter == source || e.also_emitted_by.iter().any(|s| s == source))
             .collect()
     }
 
@@ -523,7 +567,11 @@ impl Catalogue {
         out.push_str("|---|---|---|---|---|---|\n");
         for entry in &self.entries {
             let kind = escape_md_cell(&entry.kind);
-            let emitter = escape_md_cell(&entry.emitter);
+            let mut emitter = format!("`{}`", escape_md_cell(&entry.emitter));
+            for (index, further) in entry.also_emitted_by.iter().enumerate() {
+                let joint = if index == 0 { ", also " } else { ", " };
+                let _ = write!(emitter, "{joint}`{}`", escape_md_cell(further));
+            }
             let mut carrier = escape_md_cell(&entry.carrier);
             if let Some(rule) = &entry.confirmed_by {
                 carrier.push_str("; confirmed by: ");
@@ -561,7 +609,7 @@ impl Catalogue {
             };
             let _ = writeln!(
                 out,
-                "| `{kind}` | `{emitter}` | {carrier} | {consumers} | {payload_fields} | {state} |"
+                "| `{kind}` | {emitter} | {carrier} | {consumers} | {payload_fields} | {state} |"
             );
         }
         out

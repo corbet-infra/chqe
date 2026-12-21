@@ -131,4 +131,13 @@ fn the_catalogue_fits_the_catalogue_schema() {
     let invalid = include_str!("../examples/event-catalogue.invalid.json");
     assert!(!schema.is_valid(&json(invalid)));
     assert!(serde_json::from_str::<Catalogue>(invalid).is_err());
+
+    // further emitters are a list of names, each once
+    let mut entry = json(valid);
+    entry["entries"][0]["also_emitted_by"] = serde_json::json!(["clnx"]);
+    assert_valid(&schema, &entry);
+    for bad in [serde_json::json!([""]), serde_json::json!(["clnx", "clnx"])] {
+        entry["entries"][0]["also_emitted_by"] = bad;
+        assert!(!schema.is_valid(&entry), "{entry}");
+    }
 }

@@ -3,8 +3,9 @@
     {
       "kind": "instance.defined",
       "emitter": "cwld",
+      "also_emitted_by": ["clnx"],
       "consumers": ["cwld", "cdct"],
-      "carrier": "rust channel and in-process stream; the driver clnx emits this kind too, from the hypervisor's events",
+      "carrier": "rust channel and in-process stream",
       "severity": "info",
       "payload_fields": [
         { "name": "state", "description": "lifecycle state; carried by the driver's events, the runtime's own transitions send no field" }
@@ -20,8 +21,9 @@
     {
       "kind": "instance.starting",
       "emitter": "cwld",
+      "also_emitted_by": ["clnx"],
       "consumers": ["cwld", "cdct"],
-      "carrier": "rust channel and in-process stream; the driver clnx emits this kind too, from the hypervisor's events",
+      "carrier": "rust channel and in-process stream",
       "severity": "info",
       "payload_fields": [
         { "name": "state", "description": "lifecycle state; carried by the driver's events, the runtime's own transitions send no field" },
@@ -38,8 +40,9 @@
     {
       "kind": "instance.running",
       "emitter": "cwld",
+      "also_emitted_by": ["clnx"],
       "consumers": ["cwld", "cdct"],
-      "carrier": "rust channel and in-process stream; the driver clnx emits this kind too, from the hypervisor's events",
+      "carrier": "rust channel and in-process stream",
       "severity": "info",
       "payload_fields": [
         { "name": "state", "description": "lifecycle state; carried by the driver's events, the runtime's own transitions send no field" }
@@ -73,8 +76,9 @@
     {
       "kind": "instance.stopping",
       "emitter": "cwld",
+      "also_emitted_by": ["clnx"],
       "consumers": ["cwld", "cdct"],
-      "carrier": "rust channel and in-process stream; the driver clnx emits this kind too, from the hypervisor's events",
+      "carrier": "rust channel and in-process stream",
       "severity": "info",
       "payload_fields": [
         { "name": "state", "description": "lifecycle state; carried by the driver's events, the runtime's own transitions send no field" }
@@ -90,8 +94,9 @@
     {
       "kind": "instance.stopped",
       "emitter": "cwld",
+      "also_emitted_by": ["clnx"],
       "consumers": ["cwld", "cdct"],
-      "carrier": "rust channel and in-process stream; the driver clnx emits this kind too, from the hypervisor's events",
+      "carrier": "rust channel and in-process stream",
       "severity": "info",
       "payload_fields": [
         { "name": "state", "description": "lifecycle state; carried by the driver's events, the runtime's own transitions send no field" },
@@ -108,8 +113,9 @@
     {
       "kind": "instance.failed",
       "emitter": "cwld",
+      "also_emitted_by": ["clnx"],
       "consumers": ["cwld", "cdct"],
-      "carrier": "rust channel and in-process stream; the driver clnx emits this kind too, from the hypervisor's events",
+      "carrier": "rust channel and in-process stream",
       "severity": "error",
       "payload_fields": [
         { "name": "state", "description": "lifecycle state; carried by the driver's events, the runtime's own transitions send no field" },

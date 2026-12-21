@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cevt::{Catalogue, CatalogueError, EntryState, Severity};
+use cevt::{Catalogue, CatalogueEntry, CatalogueError, EntryState, Severity};
 use serde_json::{Map, Value, json};
 
 /// The payload shapes of each kind as the emitting code builds them: one list
@@ -266,5 +266,47 @@ fn the_catalogue_names_backups_and_drills_and_the_driver_as_emitter() {
             "{}",
             entry.kind
         );
+    }
+}
+
+#[test]
+fn a_kind_names_its_further_emitters() {
+    let driver = [
+        "instance.defined",
+        "instance.starting",
+        "instance.running",
+        "instance.paused",
+        "instance.stopping",
+        "instance.stopped",
+        "instance.failed",
+        "instance.undefined",
+    ];
+    for catalogue in [Catalogue::machines().expect("parses"), Catalogue::builtin()] {
+        let kinds: Vec<&str> = catalogue
+            .by_emitter("clnx")
+            .iter()
+            .map(|entry| entry.kind.as_str())
+            .collect();
+        assert_eq!(kinds, driver);
+        let running = catalogue.get("instance.running").expect("in");
+        assert_eq!(running.emitter, "cwld");
+        assert_eq!(running.also_emitted_by, ["clnx"]);
+        assert!(
+            catalogue
+                .to_markdown("t")
+                .contains("| `instance.running` | `cwld`, also `clnx` |")
+        );
+        // left out where there is none
+        let paused = catalogue.get("instance.paused").expect("in");
+        let written = serde_json::to_string(paused).expect("serialise");
+        assert!(!written.contains("also_emitted_by"), "{written}");
+    }
+
+    for bad in [&[""][..], &["  "], &["cwld"], &["clnx", "clnx"]] {
+        let mut catalogue = Catalogue::new();
+        catalogue.add(
+            CatalogueEntry::new("instance.running", "cwld", "channel").with_also_emitted_by(bad),
+        );
+        assert!(catalogue.validate().is_err(), "{bad:?}");
     }
 }

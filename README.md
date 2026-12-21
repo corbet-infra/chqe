@@ -50,7 +50,7 @@ number in memory, for events that go over a socket or a stream.
   to use explicitly. For rolling migrations, `Event::from_json_dual` (and `Event::from_value_dual`) reads either
   CloudEvents 1.0 or legacy JSON, and `cevt::legacy::dual` provides matching serde field adapters.
 - The **catalogue as data**: `Catalogue`/`CatalogueEntry` (kind, emitter, consumers, carrier, severity, payload
-  fields, exists/planned, plus optional `confirmed_by`, `ownership`, `sensitivity`, `ordering_scope` and
+  fields, exists/planned, plus optional `also_emitted_by` (further components that emit the kind), `confirmed_by`, `ownership`, `sensitivity`, `ordering_scope` and
   `examples`), with whole-catalogue validation, lookup, and two checks an emitter runs in its tests:
   `check_emitted(kinds)` over every kind it emits and `check_emitted_fields(kind, data)` over every payload — a kind
   nobody declared, or a field its entry does not name, fails the test instead of travelling unlisted. The
