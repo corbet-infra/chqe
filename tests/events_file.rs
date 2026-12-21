@@ -212,6 +212,14 @@ fn events_file_does_not_start_anew_when_nothing_says_where_it_was() {
         Err(EventsFileError::Seed(_))
     ));
     assert_eq!(fs::read(&path).unwrap_or_default(), b"");
+
+    // the last number there is could only be given again and again
+    fs::write(dir.join("net.jsonl.seq"), u64::MAX.to_string()).expect("set");
+    assert!(matches!(
+        link(&writer(&path)),
+        Err(EventsFileError::Seed(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap_or_default(), b"");
 }
 
 #[test]

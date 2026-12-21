@@ -87,9 +87,10 @@ pub enum EventsFileError {
     /// A subject that cannot be written: an empty kind or id, or a `/` in
     /// the kind.
     Subject(InvalidSubject),
-    /// `<FILE>.seq` is missing or holds no number, and no event to continue
-    /// from was found at the end of the events file. Writing the next number
-    /// into it, or 1 to start anew, lets the appends go on.
+    /// There is no number to go on from: `<FILE>.seq` is missing or holds
+    /// none, and no event was found at the end of the events file, or the last
+    /// number there is has been reached. Writing the next number into `.seq`,
+    /// or 1 to start anew, lets the appends go on.
     Seed(PathBuf),
     /// The line would not read back as an event: a time after the year 9999,
     /// for example, or a payload nested too deeply.
@@ -110,11 +111,7 @@ impl fmt::Display for EventsFileError {
             Self::Source(error) => error.fmt(f),
             Self::Kind(error) => error.fmt(f),
             Self::Subject(error) => error.fmt(f),
-            Self::Seed(path) => write!(
-                f,
-                "{}: no number in it, and no event found to continue from",
-                path.display()
-            ),
+            Self::Seed(path) => write!(f, "{}: no number to go on from", path.display()),
             Self::Unreadable(error) => write!(f, "the event would not read back: {error}"),
             Self::Io { path, error } => write!(f, "events file {}: {error}", path.display()),
         }
@@ -281,6 +278,9 @@ impl EventsFile {
         };
         let length = file.metadata().map_err(failed)?.len();
 
+        let next = seq
+            .checked_add(1)
+            .ok_or_else(|| EventsFileError::Seed(seed.clone()))?;
         number(&mut event, seq);
         let mut line = if newline_first {
             "\n".to_owned()
@@ -291,7 +291,7 @@ impl EventsFile {
         line.push('\n');
         // The number is taken before the line is written: a writer that stops
         // here or later cannot leave it to be given again.
-        write_seed(&path, seq.saturating_add(1)).map_err(failed)?;
+        write_seed(&path, next).map_err(failed)?;
         if let Err(error) = file
             .write_all(line.as_bytes())
             .and_then(|()| file.sync_data())
