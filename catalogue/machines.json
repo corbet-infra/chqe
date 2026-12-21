@@ -744,6 +744,236 @@
       "examples": [
         { "node": "node-0", "vm": "example-vm", "attempt": 1, "outcome": "ready" }
       ]
+    },
+    {
+      "kind": "net.rule_deleted",
+      "emitter": "netevents",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the monitor stream; the registered-unit starts are unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "pattern_kind", "description": "emitter CLI kind that classified the observed line" },
+        { "name": "unit", "description": "systemd unit whose stream carried the line" },
+        { "name": "line", "description": "observed network table line" }
+      ],
+      "state": "planned",
+      "ownership": "chqn",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "pattern_kind": "rule-deleted", "unit": "example-unit", "line": "Deleted 100: from all table main" }
+      ]
+    },
+    {
+      "kind": "net.table_route_deleted",
+      "emitter": "netevents",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the monitor stream; the registered-unit starts are unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "pattern_kind", "description": "emitter CLI kind that classified the observed line" },
+        { "name": "unit", "description": "systemd unit whose stream carried the line" },
+        { "name": "line", "description": "observed network table line" }
+      ],
+      "state": "planned",
+      "ownership": "chqn",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "pattern_kind": "table-route-deleted", "unit": "example-unit", "line": "Deleted 200: from default table main" }
+      ]
+    },
+    {
+      "kind": "net.route_deleted_dev",
+      "emitter": "netevents",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the monitor stream; the registered-unit starts are unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "pattern_kind", "description": "emitter CLI kind that classified the observed line" },
+        { "name": "unit", "description": "systemd unit whose stream carried the line" },
+        { "name": "line", "description": "observed network table line" }
+      ],
+      "state": "planned",
+      "ownership": "chqn",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "pattern_kind": "route-deleted-dev", "unit": "example-unit", "line": "Deleted 300: dev example0 table main" }
+      ]
+    },
+    {
+      "kind": "net.link",
+      "emitter": "netevents",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the monitor stream; the registered-unit starts are unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "pattern_kind", "description": "emitter CLI kind that classified the observed line" },
+        { "name": "unit", "description": "systemd unit whose stream carried the line" },
+        { "name": "line", "description": "observed network table line" }
+      ],
+      "state": "planned",
+      "ownership": "chqn",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "pattern_kind": "link", "unit": "example-unit", "line": "example0: <BROADCAST,MULTICAST,UP> mtu 1500" }
+      ]
+    },
+    {
+      "kind": "net.link_deleted",
+      "emitter": "netevents",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the monitor stream; the registered-unit starts are unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "pattern_kind", "description": "emitter CLI kind that classified the observed line" },
+        { "name": "unit", "description": "systemd unit whose stream carried the line" },
+        { "name": "line", "description": "observed network table line" }
+      ],
+      "state": "planned",
+      "ownership": "chqn",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "pattern_kind": "link-deleted", "unit": "example-unit", "line": "Deleted example0 link" }
+      ]
+    },
+    {
+      "kind": "net.uplink_addr",
+      "emitter": "netevents",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the monitor stream; the registered-unit starts are unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "pattern_kind", "description": "emitter CLI kind that classified the observed line" },
+        { "name": "unit", "description": "systemd unit whose stream carried the line" },
+        { "name": "line", "description": "observed network table line" }
+      ],
+      "state": "planned",
+      "ownership": "chqn",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "pattern_kind": "uplink-addr", "unit": "example-unit", "line": "inet 192.0.2.10/24 brd 192.0.2.255 scope global example0" }
+      ]
+    },
+    {
+      "kind": "net.uplink_route",
+      "emitter": "netevents",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the monitor stream; the registered-unit starts are unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "pattern_kind", "description": "emitter CLI kind that classified the observed line" },
+        { "name": "unit", "description": "systemd unit whose stream carried the line" },
+        { "name": "line", "description": "observed network table line" }
+      ],
+      "state": "planned",
+      "ownership": "chqn",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "pattern_kind": "uplink-route", "unit": "example-unit", "line": "default via 192.0.2.1 dev example0 proto static" }
+      ]
+    },
+    {
+      "kind": "queue.landed",
+      "emitter": "cidq",
+      "consumers": [],
+      "carrier": "commit status with context queue on the landed ref tip; the human line on stderr is unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "ref", "description": "ref that landed" },
+        { "name": "sha", "description": "landed commit sha" }
+      ],
+      "state": "planned",
+      "confirmed_by": "commit status context queue reaches success",
+      "ownership": "cid",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "ref": "main", "sha": "0000000000000000000000000000000000000000" }
+      ]
+    },
+    {
+      "kind": "queue.rejected",
+      "emitter": "cidq",
+      "consumers": [],
+      "carrier": "commit status with context queue on the landed ref tip; the human line on stderr is unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "ref", "description": "ref whose push was rejected" },
+        { "name": "sha", "description": "rejected commit sha" },
+        { "name": "reason", "description": "why the queue rejected the push" }
+      ],
+      "state": "planned",
+      "confirmed_by": "commit status context queue reaches success",
+      "ownership": "cid",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "ref": "main", "sha": "0000000000000000000000000000000000000000", "reason": "example rejection" }
+      ]
+    },
+    {
+      "kind": "queue.superseded",
+      "emitter": "cidq",
+      "consumers": [],
+      "carrier": "commit status with context queue on the landed ref tip; the human line on stderr is unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "ref", "description": "ref whose queued push was superseded" },
+        { "name": "sha", "description": "superseded commit sha" },
+        { "name": "by", "description": "commit sha that superseded it" }
+      ],
+      "state": "planned",
+      "confirmed_by": "commit status context queue reaches success",
+      "ownership": "cid",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "ref": "main", "sha": "0000000000000000000000000000000000000000", "by": "1111111111111111111111111111111111111111" }
+      ]
+    },
+    {
+      "kind": "train.verified",
+      "emitter": "fra-train",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the conductor log; the verified-head line format is unchanged",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "head", "description": "verified head sha" },
+        { "name": "round", "description": "verification round that confirmed the head" }
+      ],
+      "state": "planned",
+      "confirmed_by": "rollout pointer names the verified head",
+      "ownership": "chqq",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "head": "0000000000000000000000000000000000000000", "round": 1 }
+      ]
+    },
+    {
+      "kind": "train.failed",
+      "emitter": "fra-train",
+      "consumers": [],
+      "carrier": "opt-in JSONL file beside the conductor log; the verified-head line format is unchanged",
+      "severity": "error",
+      "payload_fields": [
+        { "name": "head", "description": "head sha that failed verification" },
+        { "name": "round", "description": "verification round that failed" },
+        { "name": "reason", "description": "why verification failed" }
+      ],
+      "state": "planned",
+      "ownership": "chqq",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "head": "0000000000000000000000000000000000000000", "round": 1, "reason": "example verification failure" }
+      ]
     }
   ]
 }

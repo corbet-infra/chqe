@@ -865,16 +865,17 @@ fn machines_catalogue_parses_validates_and_matches_builtin_kinds_exactly() {
     let builtin = Catalogue::builtin();
     let machine_kinds: BTreeSet<&str> = machines.kinds().collect();
     let builtin_kinds: BTreeSet<&str> = builtin.kinds().collect();
-    assert_eq!(machine_kinds.len(), 38);
-    assert_eq!(
-        machine_kinds, builtin_kinds,
-        "machines.json and Catalogue::builtin() must cover the exact same kind set"
+    assert_eq!(machine_kinds.len(), 50);
+    assert!(
+        builtin_kinds.is_subset(&machine_kinds),
+        "every builtin kind must be in machines.json"
     );
 
     for entry in &machines.entries {
-        let builtin_entry = builtin
-            .get(&entry.kind)
-            .expect("every machines.json kind exists in builtin");
+        let builtin_entry = match builtin.get(&entry.kind) {
+            Some(b) => b,
+            None => continue,
+        };
         assert_eq!(
             entry.emitter, builtin_entry.emitter,
             "primary emitter for {} must match builtin",
@@ -1000,7 +1001,7 @@ fn machines_catalogue_examples_round_trip_through_cloudevents_dual_and_legacy() 
     }
 
     assert_eq!(legacy_checked, 35);
-    assert_eq!(open_checked, 3);
+    assert_eq!(open_checked, 15);
 }
 
 #[test]
@@ -1111,6 +1112,106 @@ fn validation_refuses_empty_or_whitespace_optional_metadata_fields() {
     catalogue.add(rich);
     catalogue.validate().expect("rich entry validates");
     assert_eq!(round_trip(&catalogue), catalogue);
+}
+
+#[test]
+fn machines_catalogue_carries_the_new_emitters_planned_kinds() {
+    let machines = Catalogue::machines().expect("catalogue/machines.json parses");
+    machines
+        .validate()
+        .expect("catalogue/machines.json validates");
+    assert_eq!(machines.entries.len(), 50);
+
+    let netevents = [
+        "net.rule_deleted",
+        "net.table_route_deleted",
+        "net.route_deleted_dev",
+        "net.link",
+        "net.link_deleted",
+        "net.uplink_addr",
+        "net.uplink_route",
+    ];
+    let cidq = ["queue.landed", "queue.rejected", "queue.superseded"];
+    let fra_train = ["train.verified", "train.failed"];
+
+    assert_eq!(machines.by_emitter("netevents").len(), 7);
+    assert_eq!(machines.by_emitter("cidq").len(), 3);
+    assert_eq!(machines.by_emitter("fra-train").len(), 2);
+
+    let net_kinds: Vec<&str> = machines
+        .by_emitter("netevents")
+        .iter()
+        .map(|e| e.kind.as_str())
+        .collect();
+    assert_eq!(net_kinds, netevents);
+    let queue_kinds: Vec<&str> = machines
+        .by_emitter("cidq")
+        .iter()
+        .map(|e| e.kind.as_str())
+        .collect();
+    assert_eq!(queue_kinds, cidq);
+    let train_kinds: Vec<&str> = machines
+        .by_emitter("fra-train")
+        .iter()
+        .map(|e| e.kind.as_str())
+        .collect();
+    assert_eq!(train_kinds, fra_train);
+
+    machines
+        .check_emitted(netevents)
+        .expect("netevents kinds are catalogued");
+    machines
+        .check_emitted(cidq)
+        .expect("cidq kinds are catalogued");
+    machines
+        .check_emitted(fra_train)
+        .expect("fra-train kinds are catalogued");
+
+    for entry in machines
+        .by_emitter("netevents")
+        .into_iter()
+        .chain(machines.by_emitter("cidq"))
+        .chain(machines.by_emitter("fra-train"))
+    {
+        assert_eq!(entry.state, EntryState::Planned, "{}", entry.kind);
+        assert_eq!(
+            entry.ordering_scope.as_deref(),
+            Some("per-host monotonic seq"),
+            "{}",
+            entry.kind
+        );
+        assert_eq!(
+            entry.sensitivity.as_deref(),
+            Some("host-fact"),
+            "{}",
+            entry.kind
+        );
+        assert!(!entry.examples.is_empty(), "{}", entry.kind);
+        let declared: BTreeSet<&str> = entry
+            .payload_fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        for example in &entry.examples {
+            let object = example
+                .as_object()
+                .unwrap_or_else(|| panic!("example for {} must be an object", entry.kind));
+            for key in object.keys() {
+                assert!(
+                    declared.contains(key.as_str()),
+                    "example key {key:?} for {} is not a declared payload field",
+                    entry.kind
+                );
+            }
+        }
+    }
+
+    let markdown = machines.to_markdown("The machines catalogue");
+    for kind in ["net.rule_deleted", "queue.landed", "train.verified"] {
+        assert!(markdown.contains(kind), "markdown must contain {kind}");
+    }
+
+    assert_eq!(round_trip(&machines), machines);
 }
 
 struct FakeClock {
