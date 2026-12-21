@@ -52,7 +52,7 @@ per-host sequence survives a restart — as the envelope did before, in `cdrv`.
   with whole-catalogue validation, lookup, and a check an emitter runs over every kind it emits — a kind nobody
   declared fails its test instead of travelling unlisted. The version-controlled machines' catalogue lives in
   `catalogue/machines.json` (embedded as `MACHINES_JSON` and parsed by `Catalogue::machines()`), covering all 50
-  machine kinds (42 existing, 8 planned) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
+  machine kinds (44 existing, 6 planned) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
   as the minimal seed for backward compatibility. Optional metadata fields are omitted (not `null`) when absent, so
   older catalogue JSON reads and writes byte-identically. `Catalogue::to_markdown()` renders any catalogue into a
   deterministic GitHub-Flavored Markdown table. `catalogue/MACHINES.md` and
@@ -108,8 +108,7 @@ cargo clippy --all-targets -- -D warnings
 `cevt` is a library and has no release: nothing is built or published when
 it changes.
 
-The generated `.forgejo/workflows/` files are not in this repository yet:
-`ccid render` must run first (the dispatcher does it after review).
+The `.forgejo/workflows/ci.yml` workflow is rendered from `.ci/ccid.toml` by `ccid render`; do not edit the generated file by hand.
 
 ## Licences
 

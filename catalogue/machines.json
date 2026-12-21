@@ -947,7 +947,7 @@
         { "name": "head", "description": "verified head sha" },
         { "name": "round", "description": "verification round that confirmed the head" }
       ],
-      "state": "planned",
+      "state": "exists",
       "confirmed_by": "rollout pointer names the verified head",
       "ownership": "chqq",
       "sensitivity": "host-fact",
@@ -967,7 +967,7 @@
         { "name": "round", "description": "verification round that failed" },
         { "name": "reason", "description": "why verification failed" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqq",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
