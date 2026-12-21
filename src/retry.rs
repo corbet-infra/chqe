@@ -187,8 +187,9 @@ impl RetryPolicy {
     /// wait, where `pct` is `max_jitter_pct` clamped to `0..=50`. The
     /// result is clamped to at least 1 ms (or the base wait, when the base
     /// is smaller) and at most what remains of the bound, so it never
-    /// spins at zero and never passes the bound. Returns `None` once
-    /// `elapsed` reaches the bound.
+    /// spins at zero and never passes the bound. When what remains is
+    /// smaller than that floor, the remainder itself wins. Returns `None`
+    /// once `elapsed` reaches the bound.
     #[must_use]
     pub fn jittered_wait(
         &self,
@@ -215,7 +216,7 @@ impl RetryPolicy {
         let floor = base.min(Duration::from_millis(1));
         Some(
             Duration::from_nanos(u64::try_from(jittered_ns).unwrap_or(u64::MAX))
-                .clamp(floor, remaining),
+                .clamp(floor.min(remaining), remaining),
         )
     }
 }
@@ -248,7 +249,12 @@ pub struct Exhausted<T> {
 }
 
 /// Outcome of [`run_until_confirmed`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The `Duration` fields serialise as whole seconds with sub-second
+/// nanoseconds (`secs`/`nanos` fields, via serde's `Duration` support)
+/// when `T` implements `Serialize`/`Deserialize`, so a caller can log or
+/// expose any variant, not only [`RunOutcome::Exhausted`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunOutcome<T> {
     /// Receiver reported the announced state.
     Confirmed {

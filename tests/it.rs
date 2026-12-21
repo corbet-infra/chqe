@@ -1235,6 +1235,19 @@ fn run_until_confirmed_exhausted_at_relay_bound_keeps_work() {
         elapsed_ms: 300_000,
     };
     assert_eq!(round_trip(&owned), owned);
+    // The whole outcome round-trips too, in every variant.
+    let confirmed: RunOutcome<String> = RunOutcome::Confirmed {
+        attempts: 2,
+        elapsed: Duration::from_secs(14),
+    };
+    assert_eq!(round_trip(&confirmed), confirmed);
+    let superseded: RunOutcome<String> = RunOutcome::Superseded {
+        attempts: 1,
+        elapsed: Duration::from_secs(6),
+    };
+    assert_eq!(round_trip(&superseded), superseded);
+    let exhausted: RunOutcome<String> = RunOutcome::Exhausted(owned.clone());
+    assert_eq!(round_trip(&exhausted), exhausted);
 }
 
 #[test]
@@ -1292,6 +1305,18 @@ fn jittered_wait_stays_within_bound_and_never_returns_zero() {
             }
         }
     }
+
+    // Within 1 ms of the bound the remainder wins over the floor: the
+    // result is the remainder itself, never a panic from an inverted clamp.
+    let near_bound = policy.bound() - Duration::from_micros(500);
+    assert_eq!(
+        policy.jittered_wait(8, near_bound, 10, 0.5),
+        Some(Duration::from_micros(500))
+    );
+    assert_eq!(
+        policy.jittered_wait(0, near_bound, 50, 0.0),
+        Some(Duration::from_micros(500))
+    );
 
     // A base below 1 ms keeps the base as its floor, never zero.
     let tiny = RetryPolicy::new(
