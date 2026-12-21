@@ -27,7 +27,7 @@ bounded retry schedule. Sending, timing and rotating belong to the caller; the r
 truth the sender retries against.
 
 **Where it runs.** Inside every emitter and consumer process that takes `cevt` as a dependency. **State.** Only what
-the events file writer keeps: the file, its `.seq` and its `.lock`. An `EventLog` holds the host, the source and the next sequence
+the events file writer keeps: the file, its `.seq`, its `.lock` and, after a writer died mid-line, its `.torn`. An `EventLog` holds the host, the source and the next sequence
 number in memory, for events that go over a socket or a stream.
 
 ### What it carries
@@ -125,15 +125,17 @@ and the empty `<FILE>.lock` that writers take turns through:
   restart, a lost or outdated `.seq` and a rotation that keeps `.seq`.
 - No number is given twice: it is taken in `.seq` before its event is written. A writer killed in between leaves a
   gap. Consumers tell events apart by source and id: a deployment gives each source on a host one events file.
-- An `Err` means nothing was appended. The number goes to the next event, unless `.seq` cannot be put back.
-- What is written reads back: an event that could not be read again (a time after the year 9999, a payload nested
-  too deeply) is refused.
-- The file is only appended to and is opened anew for each event, so rotating it needs no signal. Rotation moves
-  `<FILE>` alone: `.seq` and `.lock` stay while an emitter runs. A line left unfinished by a crash stays on its own
-  line.
+- `Ok` means the line is in the file and synced. An `Err` means nothing was appended; the number goes to the next
+  event, unless `.seq` cannot be put back.
+- Each line is one readable event: an event that could not be read again (a time after the year 9999, a payload nested
+  too deeply) is refused. A line a writer did not finish was never reported; the next writer moves it to
+  `<FILE>.torn`, so a reader takes only lines that end in a newline.
+- Rotation needs no signal, because the file is opened anew for each event. Whatever moves, cuts or removes it holds a
+  lock on `<FILE>.lock` while it does (`flock <FILE>.lock mv <FILE> <FILE>.1`); `.seq` and `.lock` stay.
+- A link is followed: `.seq`, `.lock` and `.torn` stand beside the file it leads to.
 - Nothing is made before the first event.
-- An append waits as long as another writer has the lock, so a stopped writer holds up the others.
-- `Ok` is not synced to the disk: a power cut can lose the last events, and their numbers may then be given again.
+- An append waits as long as another writer or a rotation has the lock, so a stopped or slow holder holds up the
+  others.
 
 ### Schemas
 

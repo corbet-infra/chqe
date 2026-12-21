@@ -1,7 +1,9 @@
 //! The one writer of an events file, through its public interface.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -170,21 +172,34 @@ fn events_file_uses_up_no_number_when_an_append_fails() {
     assert_eq!(number(&events), 2);
 }
 
-/// The line itself cannot be written: a full disk, by way of `/dev/full`.
-#[cfg(target_os = "linux")]
+/// The line itself cannot be written in full: a limit on the size of the file
+/// lets only a part of it through.
+#[cfg(unix)]
 #[test]
-fn events_file_uses_up_no_number_when_the_disk_is_full() {
-    let dir = scratch("full");
-    let path = dir.join("net.jsonl");
-    std::os::unix::fs::symlink("/dev/full", &path).expect("a full disk");
-    let events = writer(&path);
-    let Err(EventsFileError::Io { error, .. }) = link(&events) else {
-        panic!("the append must fail");
-    };
-    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+fn events_file_keeps_whole_lines_only_when_a_write_falls_short() {
+    let path = scratch("short").join("net.jsonl");
+    let output = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 4; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().expect("this test binary"))
+        .args(CHILD)
+        .env("CEVT_TEST_EVENTS_FILE", &path)
+        .env("CEVT_TEST_APPENDS", "100")
+        .output()
+        .expect("a writer under a limit");
+    let said = String::from_utf8(output.stdout).expect("UTF-8");
+    assert!(
+        said.contains("refused"),
+        "the limit was not reached: {said}"
+    );
+    let written: Vec<u64> = said.lines().filter_map(reported).collect();
+    assert!(!written.is_empty(), "{said}");
 
-    fs::remove_file(&path).expect("room again");
-    assert_eq!(number(&events), 1);
+    let text = fs::read_to_string(&path).expect("the events file");
+    assert!(text.ends_with('\n'), "a part of a line stayed");
+    assert_eq!(numbers_of_all(&path), written);
+    // and the next append takes the number the refused one gave back
+    let next = written.len() as u64 + 1;
+    assert_eq!(number(&writer(&path)), next);
 }
 
 #[test]
@@ -200,19 +215,48 @@ fn events_file_does_not_start_anew_when_nothing_says_where_it_was() {
 }
 
 #[test]
-fn events_file_keeps_an_unfinished_line_apart() {
-    let path = scratch("unfinished").join("net.jsonl");
+fn events_file_sets_an_unfinished_line_aside() {
+    let dir = scratch("unfinished");
+    let path = dir.join("net.jsonl");
     let events = writer(&path);
     assert_eq!(number(&events), 1);
+    // longer than the first stretch that is searched
+    let torn = format!(
+        "{{\"specversion\":\"1.0\",\"data\":\"{}",
+        "x".repeat(10_000)
+    );
     let mut text = fs::read_to_string(&path).expect("read");
-    text.push_str("{\"specversion\":\"1.0\",\"id\":\"host-a/");
-    fs::write(&path, text).expect("a crash in the middle of a line");
+    text.push_str(&torn);
+    fs::write(&path, text).expect("a writer that stopped in the middle of a line");
 
     assert_eq!(number(&events), 2);
-    let lines = lines(&path);
-    assert_eq!(lines.len(), 3);
-    let last: Event = serde_json::from_str(&lines[2]).expect("the new event is whole");
-    assert_eq!(last.seq, 2);
+    assert_eq!(numbers_of_all(&path), [1, 2]);
+    let aside = fs::read_to_string(dir.join("net.jsonl.torn")).expect("set aside");
+    assert_eq!(aside, format!("{torn}\n"));
+
+    // a whole value that only lacks its newline stays where it is
+    let text = fs::read_to_string(&path).expect("read");
+    fs::write(&path, text.trim_end()).expect("cut the newline");
+    assert_eq!(number(&events), 3);
+    assert_eq!(numbers_of_all(&path), [1, 2, 3]);
+}
+
+#[cfg(unix)]
+#[test]
+fn events_file_and_a_link_to_it_share_their_numbers() {
+    let dir = scratch("link");
+    let path = dir.join("net.jsonl");
+    let link = dir.join("alias.jsonl");
+    std::os::unix::fs::symlink(&path, &link).expect("a link to a file not yet there");
+
+    assert_eq!(number(&writer(&link)), 1);
+    assert_eq!(number(&writer(&path)), 2);
+    assert_eq!(seed(&path), "3");
+    assert!(!dir.join("alias.jsonl.seq").exists());
+    assert!(!dir.join("alias.jsonl.lock").exists());
+
+    fs::rename(&path, dir.join("net.jsonl.0")).expect("rotate the file");
+    assert_eq!(number(&writer(&link)), 3);
 }
 
 #[test]
@@ -360,40 +404,6 @@ fn numbers_of_all(path: &Path) -> Vec<u64> {
     numbers
 }
 
-#[cfg(unix)]
-#[test]
-fn events_file_writers_share_no_number_while_the_file_is_rotated() {
-    let dir = scratch("rotating");
-    let path = dir.join("net.jsonl");
-    let done = AtomicBool::new(false);
-    let results = thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut moved = 0;
-            while !done.load(Ordering::Relaxed) {
-                if fs::rename(&path, dir.join(format!("net.jsonl.{moved}"))).is_ok() {
-                    moved += 1;
-                }
-                thread::sleep(Duration::from_millis(1));
-            }
-        });
-        let writers: Vec<_> = (0..6)
-            .map(|_| {
-                scope.spawn(|| {
-                    let events = writer(&path);
-                    for _ in 0..100 {
-                        number(&events);
-                    }
-                })
-            })
-            .collect();
-        let results: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
-        done.store(true, Ordering::Relaxed);
-        results
-    });
-    assert!(results.iter().all(Result::is_ok), "an append failed");
-    assert_eq!(numbers_of_all(&path), (1..=600).collect::<Vec<_>>());
-}
-
 /// Whoever waits for its turn opens the events file only when it has it: the
 /// event lands in the file that is there then.
 #[cfg(unix)]
@@ -434,7 +444,7 @@ fn events_file_takes_a_number_before_its_event_can_be_seen() {
     number(&events);
     let late = thread::scope(|scope| {
         let writing = scope.spawn(|| {
-            for _ in 0..2000 {
+            for _ in 0..300 {
                 number(&events);
             }
         });
@@ -475,4 +485,154 @@ fn events_file_writes_nothing_it_could_not_read_back() {
     }
     assert!(!path.exists(), "a refused event makes no file");
     assert_eq!(number(&events), 1);
+}
+
+/// How the test binary is run as a process that only writes events.
+const CHILD: [&str; 3] = ["events_file_child_writer", "--exact", "--nocapture"];
+
+/// Not a test of its own: the body of the writer processes of the tests here,
+/// which say every number that was reported to them as written. Without the
+/// variables it does nothing.
+#[test]
+fn events_file_child_writer() {
+    let (Ok(path), Ok(appends)) = (
+        std::env::var("CEVT_TEST_EVENTS_FILE"),
+        std::env::var("CEVT_TEST_APPENDS"),
+    ) else {
+        return;
+    };
+    let events = writer(Path::new(&path));
+    let mut out = std::io::stdout();
+    for _ in 0..appends.parse::<u32>().expect("a number") {
+        match link(&events) {
+            Ok(event) => writeln!(out, "written {}", event.seq).expect("report"),
+            Err(error) => {
+                writeln!(out, "refused {error}").expect("report");
+                break;
+            }
+        }
+        // long enough a run for the file to be rotated under it many times
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The number in a line a writer process said.
+fn reported(line: &str) -> Option<u64> {
+    line.rsplit_once("written ")?.1.parse().ok()
+}
+
+/// Rotate until told to stop, in both the ways it is done: the file is moved
+/// away, or copied and emptied while the rotating side has the lock. Returns
+/// how many files that made.
+fn rotate_until(path: &Path, done: &AtomicBool) -> u32 {
+    let lock = fs::File::options()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path.with_extension("jsonl.lock"))
+        .expect("the lock file");
+    let mut made = 0;
+    while !done.load(Ordering::Relaxed) {
+        let old = path.with_extension(format!("jsonl.{made}"));
+        if made % 2 == 0 {
+            if fs::rename(path, &old).is_ok() {
+                made += 1;
+            }
+        } else {
+            lock.lock().expect("take the turn");
+            // read and written, not cloned: a clone of unsynced blocks can wait
+            // seconds for the disk on some file systems, with the lock held
+            if let Ok(bytes) = fs::read(path) {
+                fs::write(&old, bytes).expect("copy");
+                let file = fs::File::options().write(true).open(path);
+                file.and_then(|file| file.set_len(0)).expect("empty");
+                made += 1;
+            }
+            lock.unlock().expect("give up the turn");
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+    made
+}
+
+/// Sets the flag when it goes, so that a failed assertion ends the rotation.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Several processes write while the file is rotated and one of them is
+/// killed. No number comes twice, the numbers rise from file to file, and
+/// whatever was reported as written is there.
+#[cfg(unix)]
+#[test]
+fn events_file_holds_through_rotation_and_a_killed_writer() {
+    let dir = scratch("processes");
+    let path = dir.join("net.jsonl");
+    let spawn = |appends: u32| {
+        Command::new(std::env::current_exe().expect("this test binary"))
+            .args(CHILD)
+            .env("CEVT_TEST_EVENTS_FILE", &path)
+            .env("CEVT_TEST_APPENDS", appends.to_string())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("a writer process")
+    };
+
+    let done = AtomicBool::new(false);
+    let (said, made) = thread::scope(|scope| {
+        let rotating = scope.spawn(|| rotate_until(&path, &done));
+        let stop = Stop(&done);
+        let mut victim = spawn(1_000_000);
+        let others: Vec<_> = (0..3).map(|_| spawn(60)).collect();
+
+        let mut out = BufReader::new(victim.stdout.take().expect("piped"))
+            .lines()
+            .map(|line| line.expect("a line"));
+        let mut said: Vec<u64> = out.by_ref().filter_map(|l| reported(&l)).take(30).collect();
+        assert_eq!(said.len(), 30, "the writer to be killed stopped early");
+        victim.kill().expect("kill it in the middle of its work");
+        victim.wait().expect("gone");
+        said.extend(out.filter_map(|l| reported(&l)));
+        for other in others {
+            let output = other.wait_with_output().expect("ends");
+            assert!(output.status.success());
+            let text = String::from_utf8(output.stdout).expect("UTF-8");
+            let written: Vec<u64> = text.lines().filter_map(reported).collect();
+            assert_eq!(written.len(), 60, "{text}");
+            said.extend(written);
+        }
+        drop(stop);
+        (said, rotating.join().expect("rotated"))
+    });
+    assert!(made >= 4, "only {made} rotations");
+
+    // file by file in the order of the rotation, the current one last
+    let mut files: Vec<PathBuf> = (0..made)
+        .map(|n| path.with_extension(format!("jsonl.{n}")))
+        .collect();
+    files.push(path.clone());
+    let mut found = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        // what follows the last newline was never reported to anyone
+        let whole = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+        for line in whole.lines() {
+            let event: Event = serde_json::from_str(line).expect("every line is an event");
+            found.push(event.seq);
+        }
+    }
+    assert!(
+        found.windows(2).all(|pair| pair[0] < pair[1]),
+        "a number came twice or fell back: {found:?}"
+    );
+    for seq in said {
+        assert!(
+            found.binary_search(&seq).is_ok(),
+            "{seq} was reported, not kept"
+        );
+    }
 }

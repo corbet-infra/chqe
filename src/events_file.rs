@@ -4,8 +4,7 @@
 //! An events file holds one event per line, in the CloudEvents 1.0 JSON
 //! format, appended. Beside `<FILE>` stand `<FILE>.seq` with the number of
 //! the next event as plain decimal text and the empty `<FILE>.lock` that
-//! writers take turns through. Whatever rotates the events file moves `<FILE>`
-//! alone: the other two stay where they are while an emitter runs.
+//! writers take turns through.
 //!
 //! ```no_run
 //! use cevt::{EventsFile, Severity, Subject, Timestamp, host_name};
@@ -37,25 +36,30 @@
 //!   written. A writer that is killed in between leaves a gap. A consumer
 //!   tells events apart by source and id, so a deployment gives each source
 //!   on a host one events file.
-//! - **An `Err` means that no event was appended.** Its number goes to the next
-//!   one, unless `.seq` cannot be put back, which leaves a gap.
-//! - **What is written reads back.** An event that [`Event`] could not be read
-//!   from again is refused.
-//! - **The file is only appended to**, and opened anew for each event, so
-//!   rotating it away needs no signal. A line that a crash left unfinished
-//!   stays on its own line.
+//! - **`Ok` means the line is in the file and synced.** An `Err` means that no
+//!   event was appended. Its number goes to the next one, unless `.seq` cannot
+//!   be put back, which leaves a gap.
+//! - **One event per line, each readable.** An event that [`Event`] could not
+//!   be read from again is refused. A line that a writer did not finish was
+//!   never reported as written: the next writer moves it to `<FILE>.torn`. A
+//!   last line without a newline is therefore not to be read yet.
+//! - **Rotation needs no signal**: the file is opened anew for each event.
+//!   Whatever moves, cuts or removes it holds a lock on `<FILE>.lock` while it
+//!   does (`flock <FILE>.lock mv <FILE> <FILE>.1`), so that nothing is written
+//!   behind its back. `.seq` and `.lock` stay.
+//! - **A link is followed**: `.seq`, `.lock` and `.torn` stand beside the file
+//!   it leads to, so every name of one file shares the numbers.
 //! - **Nothing is made before the first event**: a dry run that appends
 //!   nothing leaves no file.
-//! - **An append waits** as long as another writer has the lock, so a stopped
-//!   writer holds up the others.
-//! - **`Ok` is not synced to the disk.** A power cut can lose the last events,
-//!   and their numbers may then be given again.
+//! - **An append waits** as long as another writer or a rotation has the lock,
+//!   so a stopped or slow holder holds up the others.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use crate::event::{
@@ -247,16 +251,16 @@ impl EventsFile {
         {
             fs::create_dir_all(parent).map_err(failed)?;
         }
+        let path = resolve(&self.path);
         // The turn is held on a file of its own, which nothing rotates, and the
         // events file is opened only then: the one that is there now.
-        let turn = open(&beside(&self.path, ".lock")).map_err(failed)?;
+        let turn = open(&beside(&path, ".lock")).map_err(failed)?;
         turn.lock().map_err(failed)?;
-        let mut file = open(&self.path).map_err(failed)?;
-        let length = file.metadata().map_err(failed)?.len();
-        let (last, unfinished, searched_all) = tail(&mut file, length).map_err(failed)?;
+        let mut file = open(&path).map_err(failed)?;
+        let end = tail(&mut file).map_err(failed)?;
 
-        let seed = beside(&self.path, ".seq");
-        let after_last = last.map(|seq| seq.saturating_add(1));
+        let seed = beside(&path, ".seq");
+        let after_last = end.last.map(|seq| seq.saturating_add(1));
         let seq = match fs::read_to_string(&seed) {
             Ok(text) => match text.trim().parse::<u64>() {
                 Ok(said) => said.max(after_last.unwrap_or(1)).max(1),
@@ -264,13 +268,21 @@ impl EventsFile {
             },
             // 1 is right only for a file known to hold no event.
             Err(error) if error.kind() == io::ErrorKind::NotFound => after_last
-                .or(searched_all.then_some(1))
+                .or(end.searched_all.then_some(1))
                 .ok_or_else(|| EventsFileError::Seed(seed.clone()))?,
             Err(error) => after_last.ok_or_else(|| failed(error))?,
         };
 
+        // A line that a writer did not finish goes to `<FILE>.torn`; where it
+        // cannot be moved, it stays as a line of its own.
+        let newline_first = match end.torn {
+            Some((at, bytes)) => set_aside(&path, &file, at, &bytes).is_err(),
+            None => end.open,
+        };
+        let length = file.metadata().map_err(failed)?.len();
+
         number(&mut event, seq);
-        let mut line = if unfinished {
+        let mut line = if newline_first {
             "\n".to_owned()
         } else {
             String::new()
@@ -279,24 +291,67 @@ impl EventsFile {
         line.push('\n');
         // The number is taken before the line is written: a writer that stops
         // here or later cannot leave it to be given again.
-        self.write_seed(&seed, seq.saturating_add(1))
-            .map_err(failed)?;
-        if let Err(error) = file.write_all(line.as_bytes()) {
+        write_seed(&path, seq.saturating_add(1)).map_err(failed)?;
+        if let Err(error) = file
+            .write_all(line.as_bytes())
+            .and_then(|()| file.sync_data())
+        {
             // Take back what of the line arrived, and the number with it. The
             // error of the append is the one to report.
             let _ = file.set_len(length);
-            let _ = self.write_seed(&seed, seq);
+            let _ = write_seed(&path, seq);
             return Err(failed(error));
         }
         Ok(event)
     }
+}
 
-    /// Replace the sequence file in one step, so that it is never half written.
-    fn write_seed(&self, seed: &Path, next: u64) -> io::Result<()> {
-        let part = beside(&self.path, ".seq.tmp");
-        fs::write(&part, format!("{next}\n"))?;
-        fs::rename(&part, seed)
+/// The file the path leads to, so that every name of one events file meets on
+/// one lock and one sequence file. A file that does not exist yet is followed
+/// through a link that leads nowhere and placed in its resolved directory.
+fn resolve(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
     }
+    let mut path = path.to_path_buf();
+    // As many links as the kernel follows; a loop fails at open.
+    for _ in 0..40 {
+        let Ok(target) = fs::read_link(&path) else {
+            break;
+        };
+        // An absolute target replaces the whole path.
+        path = path.parent().unwrap_or(Path::new("")).join(target);
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    match fs::canonicalize(dir) {
+        Ok(dir) => dir.join(name),
+        Err(_) => path,
+    }
+}
+
+/// Replace the sequence file in one step, so that it is never half written.
+fn write_seed(path: &Path, next: u64) -> io::Result<()> {
+    let part = beside(path, ".seq.tmp");
+    let mut file = File::create(&part)?;
+    file.write_all(format!("{next}\n").as_bytes())?;
+    file.sync_data()?;
+    fs::rename(&part, beside(path, ".seq"))
+}
+
+/// Move the unfinished last line, which begins at `at`, to `<FILE>.torn`.
+fn set_aside(path: &Path, file: &File, at: u64, bytes: &[u8]) -> io::Result<()> {
+    let mut aside = open(&beside(path, ".torn"))?;
+    aside.write_all(bytes)?;
+    aside.write_all(b"\n")?;
+    aside.sync_data()?;
+    file.set_len(at)
 }
 
 /// The number of an event and the id that carries it.
@@ -342,9 +397,21 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The number of the last event in the file, whether the file ends in the
-/// middle of a line, and whether the search reached the start of the file.
-fn tail(file: &mut File, length: u64) -> io::Result<(Option<u64>, bool, bool)> {
+/// What the end of an events file says.
+struct End {
+    /// The number of the last event found.
+    last: Option<u64>,
+    /// The file ends without a newline.
+    open: bool,
+    /// The last line when it is not a whole value, and where it begins: what a
+    /// writer left that stopped in the middle of it.
+    torn: Option<(u64, Vec<u8>)>,
+    /// The search reached the start of the file.
+    searched_all: bool,
+}
+
+fn tail(file: &mut File) -> io::Result<End> {
+    let length = file.metadata()?.len();
     let mut window = 4096;
     loop {
         let start = length.saturating_sub(window);
@@ -353,7 +420,6 @@ fn tail(file: &mut File, length: u64) -> io::Result<(Option<u64>, bool, bool)> {
         Read::by_ref(file)
             .take(length - start)
             .read_to_end(&mut bytes)?;
-        let unfinished = bytes.last().is_some_and(|&byte| byte != b'\n');
         // A window that starts inside the file starts inside a line.
         let skipped = if start == 0 {
             0
@@ -371,7 +437,23 @@ fn tail(file: &mut File, length: u64) -> io::Result<(Option<u64>, bool, bool)> {
                 .as_u64()
         });
         if last.is_some() || start == 0 || window >= TAIL_MAX {
-            return Ok((last, unfinished, start == 0));
+            // Where the last line begins, if it is within what was read.
+            let begin = bytes
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map(|end| end + 1)
+                .or((start == 0).then_some(0));
+            let torn = begin.and_then(|begin| {
+                let line = &bytes[begin..];
+                (!line.is_empty() && serde_json::from_slice::<IgnoredAny>(line).is_err())
+                    .then(|| (start + begin as u64, line.to_vec()))
+            });
+            return Ok(End {
+                last,
+                open: bytes.last().is_some_and(|&byte| byte != b'\n'),
+                torn,
+                searched_all: start == 0,
+            });
         }
         window *= 16;
     }
