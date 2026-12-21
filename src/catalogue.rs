@@ -14,8 +14,13 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::event::{Severity, is_valid_kind};
+
+/// The version-controlled machines' event catalogue as raw JSON, embedded from
+/// `catalogue/machines.json`.
+pub const MACHINES_JSON: &str = include_str!("../catalogue/machines.json");
 
 /// Whether a catalogue entry describes code that exists or a decision that
 /// is planned.
@@ -38,7 +43,7 @@ pub struct PayloadField {
 }
 
 /// One catalogue entry: a kind and its edges.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogueEntry {
     /// The dotted kind (`instance.running`, ...).
     pub kind: String,
@@ -66,6 +71,22 @@ pub struct CatalogueEntry {
     /// alone is not the proof; `None` where not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_by: Option<String>,
+    /// Owning family, letter or component (for example `chqv`, `chqf`,
+    /// `chqh`); `None` where not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ownership: Option<String>,
+    /// Data classification (`internal`, `host-fact`, ...); `None` where not
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity: Option<String>,
+    /// Ordering guarantee (for example `per-host monotonic seq`); `None` where
+    /// not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordering_scope: Option<String>,
+    /// Synthetic example payload objects or CloudEvents samples; omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<Value>,
 }
 
 fn defaults_to_exists() -> EntryState {
@@ -89,6 +110,10 @@ impl CatalogueEntry {
             payload_fields: Vec::new(),
             state: EntryState::Exists,
             confirmed_by: None,
+            ownership: None,
+            sensitivity: None,
+            ordering_scope: None,
+            examples: Vec::new(),
         }
     }
 
@@ -119,10 +144,53 @@ impl CatalogueEntry {
         self.confirmed_by = Some(confirmed_by.into());
         self
     }
+
+    /// This entry with its owning family, letter or component stated.
+    #[must_use]
+    pub fn with_ownership(mut self, ownership: impl Into<String>) -> Self {
+        self.ownership = Some(ownership.into());
+        self
+    }
+
+    /// This entry with its data classification stated.
+    #[must_use]
+    pub fn with_sensitivity(mut self, sensitivity: impl Into<String>) -> Self {
+        self.sensitivity = Some(sensitivity.into());
+        self
+    }
+
+    /// This entry with its ordering guarantee stated.
+    #[must_use]
+    pub fn with_ordering_scope(mut self, ordering_scope: impl Into<String>) -> Self {
+        self.ordering_scope = Some(ordering_scope.into());
+        self
+    }
+
+    /// This entry with one synthetic example payload or CloudEvents sample
+    /// appended.
+    #[must_use]
+    pub fn with_example(mut self, example: Value) -> Self {
+        self.examples.push(example);
+        self
+    }
+
+    /// This entry with one known payload field appended.
+    #[must_use]
+    pub fn with_payload_field(
+        mut self,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        self.payload_fields.push(PayloadField {
+            name: name.into(),
+            description: description.into(),
+        });
+        self
+    }
 }
 
 /// The whole catalogue as data.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Catalogue {
     /// Every entry, by kind.
     pub entries: Vec<CatalogueEntry>,
@@ -135,7 +203,7 @@ pub enum CatalogueError {
     InvalidKind(String),
     /// The same kind twice.
     DuplicateKind(String),
-    /// An empty emitter or carrier.
+    /// An empty required field or a whitespace-only optional metadata field.
     EmptyField {
         /// The entry's kind.
         kind: String,
@@ -177,6 +245,12 @@ impl Catalogue {
         Self {
             entries: Vec::new(),
         }
+    }
+
+    /// The version-controlled catalogue of the machines' events, parsed from
+    /// [`MACHINES_JSON`] (`catalogue/machines.json`).
+    pub fn machines() -> Result<Self, String> {
+        serde_json::from_str(MACHINES_JSON).map_err(|err| err.to_string())
     }
 
     /// The catalogue seeded from the events cut's envelope kinds: the
@@ -319,13 +393,20 @@ impl Catalogue {
                     field: "carrier",
                 });
             }
-            if let Some(confirmed_by) = &entry.confirmed_by
-                && confirmed_by.trim().is_empty()
-            {
-                return Err(CatalogueError::EmptyField {
-                    kind: entry.kind.clone(),
-                    field: "confirmed_by",
-                });
+            for (field, value) in [
+                ("confirmed_by", &entry.confirmed_by),
+                ("ownership", &entry.ownership),
+                ("sensitivity", &entry.sensitivity),
+                ("ordering_scope", &entry.ordering_scope),
+            ] {
+                if let Some(text) = value
+                    && text.trim().is_empty()
+                {
+                    return Err(CatalogueError::EmptyField {
+                        kind: entry.kind.clone(),
+                        field,
+                    });
+                }
             }
         }
         Ok(())
@@ -362,4 +443,101 @@ impl Catalogue {
             .filter(|e| e.emitter == source)
             .collect()
     }
+
+    /// Render the catalogue as a deterministic GitHub-Flavored Markdown table
+    /// in entry order.
+    ///
+    /// When an entry carries `confirmed_by`, `; confirmed by: <rule>` is
+    /// appended to its Carrier cell. Pipes (`|`) and newlines inside cells are
+    /// escaped so every entry stays on one table row.
+    #[must_use]
+    pub fn to_markdown(&self, title: &str) -> String {
+        use std::fmt::Write as _;
+
+        let mut out = String::new();
+        let _ = writeln!(out, "# {}\n", escape_md_line(title));
+        out.push_str("| Kind | Emitter | Carrier | Consumers | Payload fields | State |\n");
+        out.push_str("|---|---|---|---|---|---|\n");
+        for entry in &self.entries {
+            let kind = escape_md_cell(&entry.kind);
+            let emitter = escape_md_cell(&entry.emitter);
+            let mut carrier = escape_md_cell(&entry.carrier);
+            if let Some(rule) = &entry.confirmed_by {
+                carrier.push_str("; confirmed by: ");
+                carrier.push_str(&escape_md_cell(rule));
+            }
+            let consumers = if entry.consumers.is_empty() {
+                "—".to_owned()
+            } else {
+                entry
+                    .consumers
+                    .iter()
+                    .map(|c| format!("`{}`", escape_md_cell(c)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let payload_fields = if entry.payload_fields.is_empty() {
+                "—".to_owned()
+            } else {
+                entry
+                    .payload_fields
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "`{}`: {}",
+                            escape_md_cell(&f.name),
+                            escape_md_cell(&f.description)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            let state = match entry.state {
+                EntryState::Exists => "exists",
+                EntryState::Planned => "planned",
+            };
+            let _ = writeln!(
+                out,
+                "| `{kind}` | `{emitter}` | {carrier} | {consumers} | {payload_fields} | {state} |"
+            );
+        }
+        out
+    }
+}
+
+fn escape_md_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn escape_md_cell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '|' => out.push_str(r"\|"),
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
 }

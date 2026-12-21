@@ -1,0 +1,749 @@
+{
+  "entries": [
+    {
+      "kind": "instance.defined",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "state", "description": "instance lifecycle state after definition" },
+        { "name": "detail", "description": "short note on the definition transition" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "state": "defined", "detail": "domain definition registered for example-vm" }
+      ]
+    },
+    {
+      "kind": "instance.starting",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "state", "description": "instance lifecycle state while booting" },
+        { "name": "detail", "description": "short note on startup progress" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "state": "starting", "detail": "boot requested for example-vm" }
+      ]
+    },
+    {
+      "kind": "instance.running",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "state", "description": "instance lifecycle state once running" },
+        { "name": "detail", "description": "short note on the running guest" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "state": "running", "detail": "guest started on synthetic-host" }
+      ]
+    },
+    {
+      "kind": "instance.paused",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "state", "description": "instance lifecycle state while paused" },
+        { "name": "reason", "description": "why the instance entered paused state" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "state": "paused", "reason": "operator pause" }
+      ]
+    },
+    {
+      "kind": "instance.stopping",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "state", "description": "instance lifecycle state during shutdown" },
+        { "name": "reason", "description": "why shutdown was initiated" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "state": "stopping", "reason": "graceful shutdown requested" }
+      ]
+    },
+    {
+      "kind": "instance.stopped",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "state", "description": "instance lifecycle state after shutdown" },
+        { "name": "reason", "description": "how the instance stopped" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "state": "stopped", "reason": "guest powered off cleanly" }
+      ]
+    },
+    {
+      "kind": "instance.failed",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "error",
+      "payload_fields": [
+        { "name": "state", "description": "instance lifecycle state after failure" },
+        { "name": "reason", "description": "machine-readable failure cause" },
+        { "name": "detail", "description": "human-readable failure description" },
+        { "name": "needs_human", "description": "whether operator intervention is required" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        {
+          "state": "failed",
+          "reason": "boot_timeout",
+          "detail": "guest failed to reach running state on synthetic-host",
+          "needs_human": true
+        }
+      ]
+    },
+    {
+      "kind": "instance.undefined",
+      "emitter": "clnx",
+      "consumers": ["cwld"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "state", "description": "reported state after the domain is undefined" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "state": "undefined" }
+      ]
+    },
+    {
+      "kind": "instance.drift",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "from", "description": "expected instance state" },
+        { "name": "to", "description": "observed instance state" },
+        { "name": "source", "description": "probe or subsystem that observed the drift" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "from": "running", "to": "stopped", "source": "clnx" }
+      ]
+    },
+    {
+      "kind": "instance.dirty",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "source", "description": "component that flagged the dirty state" },
+        { "name": "reason", "description": "why the instance is marked dirty" },
+        { "name": "needs_human", "description": "whether operator review is required before reuse" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "source": "cwld", "reason": "unclean shutdown detected", "needs_human": false }
+      ]
+    },
+    {
+      "kind": "instance.reset",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "from", "description": "prior instance state before reset" },
+        { "name": "to", "description": "resulting instance state after reset" },
+        { "name": "reason", "description": "why the reset ran" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "from": "dirty", "to": "stopped", "reason": "disk restored to clean snapshot" }
+      ]
+    },
+    {
+      "kind": "instance.hard_stop",
+      "emitter": "cwld",
+      "consumers": ["cwld", "cdct"],
+      "carrier": "rust channel and in-process stream",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "source", "description": "component that forced the stop" },
+        { "name": "reason", "description": "why a hard stop was required" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "source": "cwld", "reason": "graceful shutdown timed out" }
+      ]
+    },
+    {
+      "kind": "plan.started",
+      "emitter": "cwld",
+      "consumers": ["cwld"],
+      "carrier": "return value of the plan executor",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "target", "description": "plan target name" },
+        { "name": "steps", "description": "total number of steps in the plan" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "internal",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "target": "example-vm", "steps": 3 }
+      ]
+    },
+    {
+      "kind": "plan.step_failed",
+      "emitter": "cwld",
+      "consumers": ["cwld"],
+      "carrier": "return value of the plan executor",
+      "severity": "error",
+      "payload_fields": [
+        { "name": "target", "description": "plan target name" },
+        { "name": "index", "description": "zero-based index of the failing step" },
+        { "name": "error", "description": "error reported by the failing step" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "internal",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "target": "example-vm", "index": 1, "error": "step timed out" }
+      ]
+    },
+    {
+      "kind": "plan.handoff_failed",
+      "emitter": "cwld",
+      "consumers": ["cwld"],
+      "carrier": "return value of the plan executor",
+      "severity": "error",
+      "payload_fields": [
+        { "name": "target", "description": "plan target name" },
+        { "name": "index", "description": "zero-based index of the handoff step" },
+        { "name": "error", "description": "error reported during handoff" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "internal",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "target": "example-vm", "index": 2, "error": "device handoff refused" }
+      ]
+    },
+    {
+      "kind": "plan.completed",
+      "emitter": "cwld",
+      "consumers": ["cwld"],
+      "carrier": "return value of the plan executor",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "target", "description": "plan target name" },
+        { "name": "steps", "description": "number of steps executed" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "internal",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "target": "example-vm", "steps": 3 }
+      ]
+    },
+    {
+      "kind": "plan.incomplete",
+      "emitter": "cwld",
+      "consumers": ["cwld"],
+      "carrier": "return value of the plan executor",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "target", "description": "plan target name" },
+        { "name": "index", "description": "index where execution stopped" },
+        { "name": "steps", "description": "total number of steps planned" },
+        { "name": "error", "description": "reason the plan did not finish" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "internal",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "target": "example-vm", "index": 2, "steps": 3, "error": "aborted after partial progress" }
+      ]
+    },
+    {
+      "kind": "job.started",
+      "emitter": "cwld",
+      "consumers": [],
+      "carrier": "return value of the plan executor",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "program", "description": "executable name started by the job" },
+        { "name": "args", "description": "argument vector passed to the program" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "internal",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "program": "example-runner", "args": ["--target", "example-vm"] }
+      ]
+    },
+    {
+      "kind": "job.finished",
+      "emitter": "cwld",
+      "consumers": [],
+      "carrier": "return value of the plan executor",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "program", "description": "executable name run by the job" },
+        { "name": "args", "description": "argument vector passed to the program" },
+        { "name": "exit_code", "description": "process exit status" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "internal",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "program": "example-runner", "args": ["--target", "example-vm"], "exit_code": 0 }
+      ]
+    },
+    {
+      "kind": "admission.granted",
+      "emitter": "cdct",
+      "consumers": ["cwld", "cdct-tray"],
+      "carrier": "cdct protocol event message",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "instance", "description": "instance granted admission" },
+        { "name": "tenant", "description": "tenant or workload class admitted" },
+        { "name": "reason", "description": "admission basis" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "instance": "example-vm", "tenant": "gpu-tenant-0", "reason": "exclusive slot free" }
+      ]
+    },
+    {
+      "kind": "holder.released",
+      "emitter": "cdct",
+      "consumers": ["cwld", "cdct-tray"],
+      "carrier": "cdct protocol event message",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "instance", "description": "instance that released the holder" },
+        { "name": "tenant", "description": "tenant associated with the holder" },
+        { "name": "reason", "description": "why the holder was released" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "instance": "example-vm", "tenant": "gpu-tenant-0", "reason": "instance stopped" }
+      ]
+    },
+    {
+      "kind": "holder.reconciled",
+      "emitter": "cdct",
+      "consumers": ["cwld", "cdct-tray"],
+      "carrier": "cdct protocol event message",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "instance", "description": "instance whose holder state was reconciled" },
+        { "name": "tenant", "description": "tenant associated with the holder" },
+        { "name": "reason", "description": "mismatch corrected by reconciliation" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "instance": "example-vm", "tenant": "gpu-tenant-0", "reason": "stale holder cleared after host probe" }
+      ]
+    },
+    {
+      "kind": "gpu.tenant_shed",
+      "emitter": "cdct",
+      "consumers": ["cwld", "cdct-tray"],
+      "carrier": "cdct protocol event message",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "tenant", "description": "GPU tenant being shed" },
+        { "name": "ladder", "description": "shedding ladder rung reached" },
+        { "name": "signal", "description": "triggering pressure signal" },
+        { "name": "replicas", "description": "target replica count after shedding" },
+        { "name": "vram", "description": "observed VRAM usage in MiB" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        {
+          "tenant": "gpu-tenant-0",
+          "ladder": 1,
+          "signal": "vram_pressure",
+          "replicas": 0,
+          "vram": 24576
+        }
+      ]
+    },
+    {
+      "kind": "gpu.tenant_restored",
+      "emitter": "cdct",
+      "consumers": ["cwld", "cdct-tray"],
+      "carrier": "cdct protocol event message",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "tenant", "description": "GPU tenant restored" },
+        { "name": "ladder", "description": "ladder rung after restoration" },
+        { "name": "replicas", "description": "target replica count restored" },
+        { "name": "vram", "description": "observed VRAM usage in MiB" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        {
+          "tenant": "gpu-tenant-0",
+          "ladder": 0,
+          "replicas": 1,
+          "vram": 4096
+        }
+      ]
+    },
+    {
+      "kind": "gpu.device_plugin_restart",
+      "emitter": "cdct",
+      "consumers": ["cwld", "cdct-tray"],
+      "carrier": "cdct protocol event message",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "signals", "description": "signals that triggered the device plugin restart" },
+        { "name": "vram", "description": "observed VRAM usage in MiB" },
+        { "name": "reason", "description": "why the device plugin was restarted" }
+      ],
+      "state": "exists",
+      "ownership": "chqv",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        {
+          "signals": ["device_reset"],
+          "vram": 0,
+          "reason": "re-exposing gpu after handoff"
+        }
+      ]
+    },
+    {
+      "kind": "dataset.converged",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "path", "description": "ZFS dataset path that converged" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "path": "pool/example" }
+      ]
+    },
+    {
+      "kind": "dataset.drift",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "path", "description": "ZFS dataset path with property drift" },
+        { "name": "reason", "description": "detected mismatch summary" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "path": "pool/example", "reason": "property mismatch on mountpoint" }
+      ]
+    },
+    {
+      "kind": "disk.created",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "path", "description": "created zvol dataset path" },
+        { "name": "base", "description": "base image snapshot cloned from" },
+        { "name": "device", "description": "block device path for the created disk" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        {
+          "path": "pool/example/disk-0",
+          "base": "pool/example/base@v1",
+          "device": "/dev/zvol/pool/example/disk-0"
+        }
+      ]
+    },
+    {
+      "kind": "disk.reset",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "path", "description": "zvol dataset path that was reset" },
+        { "name": "snapshot", "description": "snapshot rolled back to" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "path": "pool/example/disk-0", "snapshot": "pool/example/disk-0@clean" }
+      ]
+    },
+    {
+      "kind": "image.cloned",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "base", "description": "source image snapshot" },
+        { "name": "path", "description": "destination cloned dataset path" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "base": "pool/example/base@v1", "path": "pool/example/clone-0" }
+      ]
+    },
+    {
+      "kind": "snapshot.created",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "path", "description": "dataset path snapshotted" },
+        { "name": "snapshot", "description": "full name of the created snapshot" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "path": "pool/example/disk-0", "snapshot": "pool/example/disk-0@snap-0" }
+      ]
+    },
+    {
+      "kind": "layout.verified",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "path", "description": "dataset or pool root verified" },
+        { "name": "device", "description": "backing device path checked" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "path": "pool/example", "device": "/dev/zvol/pool/example" }
+      ]
+    },
+    {
+      "kind": "layout.drift",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "path", "description": "dataset or pool root with layout drift" },
+        { "name": "device", "description": "backing device path checked" },
+        { "name": "reason", "description": "observed layout discrepancy" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        {
+          "path": "pool/example",
+          "device": "/dev/zvol/pool/example",
+          "reason": "unexpected volume size"
+        }
+      ]
+    },
+    {
+      "kind": "save.removed",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "path", "description": "saved state path removed" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "path": "pool/example/save-0" }
+      ]
+    },
+    {
+      "kind": "save.failed_restore",
+      "emitter": "czfs",
+      "consumers": ["cwld"],
+      "carrier": "one JSON line per event on standard error",
+      "severity": "error",
+      "payload_fields": [
+        { "name": "path", "description": "saved state path that failed to restore" },
+        { "name": "reason", "description": "why restoration failed" }
+      ],
+      "state": "exists",
+      "ownership": "chqf",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "path": "pool/example/save-0", "reason": "checksum mismatch" }
+      ]
+    },
+    {
+      "kind": "node.silent",
+      "emitter": "cnwd",
+      "consumers": [],
+      "carrier": "planned: carrier to be declared by the emitter",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "node", "description": "cluster node name that stopped reporting" },
+        { "name": "vm", "description": "backing VM instance name" },
+        { "name": "reason", "description": "why the watchdog classified the node as silent" }
+      ],
+      "state": "planned",
+      "confirmed_by": "cluster node Ready state read back via Kubernetes API",
+      "ownership": "chqh",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "node": "node-0", "vm": "example-vm", "reason": "heartbeat window expired" }
+      ]
+    },
+    {
+      "kind": "node.power_cycle",
+      "emitter": "cnwd",
+      "consumers": [],
+      "carrier": "planned: carrier to be declared by the emitter",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "node", "description": "cluster node name being power-cycled" },
+        { "name": "vm", "description": "backing VM instance name" },
+        { "name": "attempt", "description": "one-based recovery attempt counter" },
+        { "name": "outcome", "description": "result of the power-cycle action" },
+        { "name": "reason", "description": "why the power cycle was triggered" }
+      ],
+      "state": "planned",
+      "confirmed_by": "cluster node Ready state read back via Kubernetes API",
+      "ownership": "chqh",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        {
+          "node": "node-0",
+          "vm": "example-vm",
+          "attempt": 1,
+          "outcome": "requested",
+          "reason": "silent past fence threshold"
+        }
+      ]
+    },
+    {
+      "kind": "node.recovered",
+      "emitter": "cnwd",
+      "consumers": [],
+      "carrier": "planned: carrier to be declared by the emitter",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "node", "description": "cluster node name that returned to Ready" },
+        { "name": "vm", "description": "backing VM instance name" },
+        { "name": "attempt", "description": "recovery attempt that succeeded" },
+        { "name": "outcome", "description": "observed recovery status" }
+      ],
+      "state": "planned",
+      "confirmed_by": "cluster node Ready state read back via Kubernetes API",
+      "ownership": "chqh",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "node": "node-0", "vm": "example-vm", "attempt": 1, "outcome": "ready" }
+      ]
+    }
+  ]
+}

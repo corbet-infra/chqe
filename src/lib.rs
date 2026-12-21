@@ -51,7 +51,9 @@ pub mod event;
 pub mod legacy;
 pub mod retry;
 
-pub use catalogue::{Catalogue, CatalogueEntry, CatalogueError, EntryState, PayloadField};
+pub use catalogue::{
+    Catalogue, CatalogueEntry, CatalogueError, EntryState, MACHINES_JSON, PayloadField,
+};
 pub use event::{
     Event, EventId, EventLog, InvalidKind, InvalidSeverity, InvalidSource, InvalidSubject,
     Severity, Source, Subject, Timestamp, TimestampError, TraceId, is_valid_kind,

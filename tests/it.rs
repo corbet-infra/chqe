@@ -3,12 +3,13 @@
 //! corpus produced by the real `cdrv` crate), the catalogue as data and the
 //! retry rule as a policy.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use cevt::{
     Catalogue, CatalogueEntry, CatalogueError, ConversionError, Decision, EntryState, Event,
-    EventId, EventLog, LegacyEvent, LegacySource, LegacySubject, RetryError, RetryPolicy, Severity,
-    Source, Subject, Timestamp, TraceId, is_valid_kind,
+    EventId, EventLog, LegacyEvent, LegacySource, LegacySubject, MACHINES_JSON, RetryError,
+    RetryPolicy, Severity, Source, Subject, Timestamp, TraceId, is_valid_kind,
 };
 use serde_json::{Value, json};
 
@@ -850,4 +851,263 @@ fn dual_reader_rejects_malformed_inputs_in_both_paths() {
             "invalid legacy at {bad_at:?} must be refused"
         );
     }
+}
+
+#[test]
+fn machines_catalogue_parses_validates_and_matches_builtin_kinds_exactly() {
+    assert!(!MACHINES_JSON.trim().is_empty());
+    let machines = Catalogue::machines().expect("catalogue/machines.json parses");
+    machines
+        .validate()
+        .expect("catalogue/machines.json validates");
+
+    let builtin = Catalogue::builtin();
+    let machine_kinds: BTreeSet<&str> = machines.kinds().collect();
+    let builtin_kinds: BTreeSet<&str> = builtin.kinds().collect();
+    assert_eq!(machine_kinds.len(), 38);
+    assert_eq!(
+        machine_kinds, builtin_kinds,
+        "machines.json and Catalogue::builtin() must cover the exact same kind set"
+    );
+
+    for entry in &machines.entries {
+        let builtin_entry = builtin
+            .get(&entry.kind)
+            .expect("every machines.json kind exists in builtin");
+        assert_eq!(
+            entry.emitter, builtin_entry.emitter,
+            "primary emitter for {} must match builtin",
+            entry.kind
+        );
+        assert_eq!(
+            entry.state, builtin_entry.state,
+            "state for {} must match builtin",
+            entry.kind
+        );
+        assert!(
+            entry
+                .ownership
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "{} must state non-empty ownership",
+            entry.kind
+        );
+        assert!(
+            entry
+                .sensitivity
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "{} must state non-empty sensitivity",
+            entry.kind
+        );
+        assert!(
+            entry
+                .ordering_scope
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "{} must state non-empty ordering_scope",
+            entry.kind
+        );
+        assert!(
+            !entry.examples.is_empty(),
+            "{} must carry at least one synthetic example",
+            entry.kind
+        );
+    }
+
+    assert_eq!(round_trip(&machines), machines);
+}
+
+#[test]
+fn machines_catalogue_examples_round_trip_through_cloudevents_dual_and_legacy() {
+    let machines = Catalogue::machines().expect("catalogue/machines.json parses");
+    let mut seq = 1u64;
+    let mut legacy_checked = 0usize;
+    let mut open_checked = 0usize;
+
+    for entry in &machines.entries {
+        let source = Source::from_name(&entry.emitter);
+        let subject = match entry.ownership.as_deref() {
+            Some("chqf") => Subject::dataset("pool/example"),
+            Some("chqh") => Subject::with_id("node", "node-0"),
+            _ if entry.kind.starts_with("gpu.") => Subject::tenant("gpu-tenant-0"),
+            _ if entry.kind.starts_with("holder.") || entry.kind.starts_with("admission.") => {
+                Subject::holder("gpu-holder-0")
+            }
+            _ if entry.kind.starts_with("job.") || entry.kind.starts_with("plan.") => {
+                Subject::host()
+            }
+            _ => Subject::instance("example-vm"),
+        };
+        let severity = entry.severity.unwrap_or(Severity::Info);
+
+        for example in &entry.examples {
+            let mut log = EventLog::new("synthetic-host", source.clone(), seq);
+            let event = log
+                .try_emit(
+                    Timestamp::from_millis(1_700_000_000_000 + seq),
+                    entry.kind.clone(),
+                    subject.clone(),
+                    severity,
+                    example.clone(),
+                )
+                .expect("catalogued kind and subject emit cleanly");
+            seq += 1;
+
+            // CloudEvents 1.0 JSON round-trip
+            let cloud_json = serde_json::to_string(&event).expect("serialise CloudEvents");
+            let from_cloud: Event =
+                serde_json::from_str(&cloud_json).expect("deserialise CloudEvents");
+            assert_eq!(
+                from_cloud, event,
+                "CloudEvents round-trip for {}",
+                entry.kind
+            );
+
+            // Dual reader round-trip on CloudEvents JSON
+            let from_dual_cloud =
+                Event::from_json_dual(&cloud_json).expect("dual parses CloudEvents");
+            assert_eq!(
+                from_dual_cloud, event,
+                "dual CloudEvents round-trip for {}",
+                entry.kind
+            );
+
+            // Legacy codec + dual reader round-trip for the 7 legacy sources
+            if source.is_known() {
+                let legacy = event
+                    .to_legacy()
+                    .expect("known legacy source converts without loss");
+                let legacy_json = serde_json::to_string(&legacy).expect("serialise legacy");
+                let from_dual_legacy =
+                    Event::from_json_dual(&legacy_json).expect("dual parses legacy JSON");
+                assert_eq!(
+                    from_dual_legacy, event,
+                    "legacy -> JSON -> dual round-trip for {}",
+                    entry.kind
+                );
+                legacy_checked += 1;
+            } else {
+                assert!(
+                    event.to_legacy().is_err(),
+                    "non-legacy emitter {} must not silently convert",
+                    entry.emitter
+                );
+                open_checked += 1;
+            }
+        }
+    }
+
+    assert_eq!(legacy_checked, 35);
+    assert_eq!(open_checked, 3);
+}
+
+#[test]
+fn catalogue_to_markdown_is_deterministic_complete_and_escapes_cells() {
+    let machines = Catalogue::machines().expect("catalogue/machines.json parses");
+    let first = machines.to_markdown("The machines catalogue");
+    let second = machines.to_markdown("The machines catalogue");
+    assert_eq!(first, second, "to_markdown must be deterministic");
+
+    assert!(first.starts_with("# The machines catalogue\n\n"));
+    assert!(first.contains("| Kind | Emitter | Carrier | Consumers | Payload fields | State |\n"));
+    assert!(first.contains("|---|---|---|---|---|---|\n"));
+
+    for entry in &machines.entries {
+        let row_prefix = format!("| `{}` | `{}` |", entry.kind, entry.emitter);
+        let row = first
+            .lines()
+            .find(|line| line.starts_with(&row_prefix))
+            .unwrap_or_else(|| panic!("missing Markdown row for {}", entry.kind));
+        if let Some(rule) = &entry.confirmed_by {
+            assert!(
+                row.contains(&format!("; confirmed by: {rule}")),
+                "row for {} must include confirmed_by rule: {row}",
+                entry.kind
+            );
+        }
+    }
+
+    // Escaping of pipes and newlines keeps each entry on a single table row
+    let mut custom = Catalogue::new();
+    custom.add(
+        CatalogueEntry::new("example.event", "cwld", "line 1\nline 2 | pipe")
+            .with_consumers(&["a|b", "c\nd"])
+            .with_payload_field("field|1", "first line\r\nsecond | line")
+            .with_confirmed_by("check | readback\nvia api")
+            .with_ownership("chqv")
+            .with_sensitivity("internal")
+            .with_ordering_scope("per-host monotonic seq")
+            .with_example(json!({"field|1": "ok"})),
+    );
+    let md = custom.to_markdown("Escaped\nTitle");
+    let lines: Vec<&str> = md.lines().collect();
+    // Heading, blank line, header row, separator row, 1 data row = 5 lines total
+    assert_eq!(lines.len(), 5, "escaped cell must stay on one row: {md}");
+    assert_eq!(lines[0], "# Escaped Title");
+    assert!(lines[4].contains(r"line 1 line 2 \| pipe; confirmed by: check \| readback via api"));
+    assert!(lines[4].contains(r"`a\|b`, `c d`"));
+    assert!(lines[4].contains(r"`field\|1`: first line second \| line"));
+}
+
+#[test]
+fn validation_refuses_empty_or_whitespace_optional_metadata_fields() {
+    for bad in ["", "   ", " \t\n "] {
+        let mut c = Catalogue::new();
+        c.add(CatalogueEntry::new("instance.running", "cwld", "channel").with_ownership(bad));
+        assert_eq!(
+            c.validate(),
+            Err(CatalogueError::EmptyField {
+                kind: "instance.running".to_owned(),
+                field: "ownership",
+            })
+        );
+
+        let mut c = Catalogue::new();
+        c.add(CatalogueEntry::new("instance.running", "cwld", "channel").with_sensitivity(bad));
+        assert_eq!(
+            c.validate(),
+            Err(CatalogueError::EmptyField {
+                kind: "instance.running".to_owned(),
+                field: "sensitivity",
+            })
+        );
+
+        let mut c = Catalogue::new();
+        c.add(CatalogueEntry::new("instance.running", "cwld", "channel").with_ordering_scope(bad));
+        assert_eq!(
+            c.validate(),
+            Err(CatalogueError::EmptyField {
+                kind: "instance.running".to_owned(),
+                field: "ordering_scope",
+            })
+        );
+    }
+
+    // Builders round-trip cleanly and omit absent optional fields
+    let bare = CatalogueEntry::new("instance.running", "cwld", "channel");
+    let bare_json = serde_json::to_string(&bare).expect("serialise bare");
+    for absent in [
+        "confirmed_by",
+        "ownership",
+        "sensitivity",
+        "ordering_scope",
+        "examples",
+    ] {
+        assert!(
+            !bare_json.contains(absent),
+            "absent optional field {absent} must be omitted: {bare_json}"
+        );
+    }
+
+    let rich = bare
+        .with_ownership("chqv")
+        .with_sensitivity("host-fact")
+        .with_ordering_scope("per-host monotonic seq")
+        .with_payload_field("state", "target state")
+        .with_example(json!({"state": "running"}));
+    let mut catalogue = Catalogue::new();
+    catalogue.add(rich);
+    catalogue.validate().expect("rich entry validates");
+    assert_eq!(round_trip(&catalogue), catalogue);
 }

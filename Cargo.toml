@@ -5,7 +5,7 @@ edition = "2024"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 repository = "https://git.corbet.ch/corbet-infra/chqe.git"
 description = "The event envelope of the machines: a CloudEvents 1.0 event, the catalogue's shape as data, and the retry rule as a pure policy"
-include = ["src/**", "README.md", "LICENSE", "LICENSES/**", "REUSE.toml", "Cargo.toml"]
+include = ["src/**", "catalogue/**", "README.md", "LICENSE", "LICENSES/**", "REUSE.toml", "Cargo.toml"]
 
 [lib]
 name = "cevt"
