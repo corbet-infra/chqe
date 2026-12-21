@@ -45,7 +45,8 @@ per-host sequence survives a restart — as the envelope did before, in `cdrv`.
   express converts there and back without loss, proven against a golden corpus produced by the real `cdrv` crate —
   the crate itself takes no dependency on `cdrv`; the direction stays from the library letter to this one. An open
   source or subject kind the closed shape cannot name is refused, never dropped; a caller may state the legacy word
-  to use explicitly.
+  to use explicitly. For rolling migrations, `Event::from_json_dual` (and `Event::from_value_dual`) reads either
+  CloudEvents 1.0 or legacy JSON, and `cevt::legacy::dual` provides matching serde field adapters.
 - The **catalogue as data**: `Catalogue`/`CatalogueEntry` (kind, emitter, consumers, carrier, severity, payload
   fields, exists/planned), with whole-catalogue validation, lookup, and a check an emitter runs over every kind it
   emits — a kind nobody declared fails its test instead of travelling unlisted. `Catalogue::builtin()` seeds the

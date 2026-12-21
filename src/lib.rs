@@ -9,8 +9,10 @@
 //! - the envelope itself ([`Event`], [`EventLog`]): who emitted it, when,
 //!   about what, how urgent, in which order, with what payload;
 //! - a lossless conversion to and from the wire shape the envelope had in
-//!   `cdrv` before this crate existed ([`LegacyEvent`]), so every event the
-//!   current emitters can express maps across without loss;
+//!   `cdrv` before this crate existed ([`LegacyEvent`]), together with a
+//!   dual-format reader ([`Event::from_json_dual`], [`Event::from_value_dual`])
+//!   and serde field adapter ([`legacy::dual`]) so consumers can accept both
+//!   shapes during a rolling migration without loss;
 //! - the catalogue's shape as data ([`Catalogue`]): which kinds exist, who
 //!   emits and consumes them, and how they travel;
 //! - the retry rule as a pure policy ([`RetryPolicy`]): an event is a hint,

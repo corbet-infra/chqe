@@ -17,6 +17,10 @@
 //! with a new source or a new subject kind converts to [`LegacyEvent`] only
 //! when a caller states what legacy word to use — see
 //! [`Event::to_legacy_named`].
+//!
+//! During a rolling migration, [`Event::from_value_dual`],
+//! [`Event::from_json_dual`], and the [`dual`] serde field adapter module let
+//! readers accept both CloudEvents 1.0 JSON and legacy JSON.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -393,5 +397,65 @@ impl Event {
             data: self.data.clone(),
             trace: self.trace.clone(),
         })
+    }
+
+    /// Read an event from either wire shape: CloudEvents 1.0 JSON when the
+    /// object carries a `"specversion"` key, or the pre-`cevt` legacy JSON
+    /// shape otherwise.
+    ///
+    /// A non-object JSON value is refused. When `"specversion"` is present,
+    /// the value is parsed strictly as CloudEvents 1.0 — an unsupported
+    /// `specversion` or malformed CloudEvents field returns an error rather
+    /// than falling back to [`LegacyEvent`].
+    pub fn from_value_dual(value: Value) -> Result<Self, serde_json::Error> {
+        let is_cloud = match value.as_object() {
+            Some(map) => map.contains_key("specversion"),
+            None => return Err(de::Error::custom("event must be a JSON object")),
+        };
+        if is_cloud {
+            serde_json::from_value::<Self>(value)
+        } else {
+            serde_json::from_value::<LegacyEvent>(value).map(Self::from_legacy)
+        }
+    }
+
+    /// Read an event from JSON text in either the CloudEvents 1.0 shape or
+    /// the pre-`cevt` legacy shape. See [`Self::from_value_dual`].
+    pub fn from_json_dual(text: &str) -> Result<Self, serde_json::Error> {
+        let value: Value = serde_json::from_str(text)?;
+        Self::from_value_dual(value)
+    }
+}
+
+/// Serde field adapters for reading both event shapes and writing the
+/// pre-`cevt` legacy shape during a rolling migration.
+///
+/// Annotate an [`Event`] field with
+/// `#[serde(deserialize_with = "cevt::legacy::dual::deserialize", serialize_with = "cevt::legacy::dual::serialize_legacy")]`
+/// to accept both CloudEvents 1.0 and legacy JSON while continuing to emit
+/// byte-identical legacy JSON. Drop `serialize_with` when switching emission
+/// to CloudEvents 1.0.
+pub mod dual {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+    use serde_json::Value;
+
+    use crate::event::Event;
+
+    /// Deserialise an [`Event`] from either CloudEvents 1.0 JSON or the
+    /// pre-`cevt` legacy JSON shape via [`Event::from_value_dual`].
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Event, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Event::from_value_dual(value).map_err(de::Error::custom)
+    }
+
+    /// Serialise an [`Event`] in the pre-`cevt` legacy JSON shape via
+    /// [`Event::to_legacy`], returning a serde error rather than dropping an
+    /// unrepresentable open source or subject.
+    pub fn serialize_legacy<S: Serializer>(
+        event: &Event,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let legacy = event.to_legacy().map_err(ser::Error::custom)?;
+        legacy.serialize(serializer)
     }
 }

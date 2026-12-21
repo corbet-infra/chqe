@@ -604,3 +604,250 @@ fn the_relay_schedule_is_bounded_and_the_decision_follows_the_reported_state() {
     ));
     assert_eq!(RetryPolicy::default(), RetryPolicy::relay());
 }
+
+#[test]
+fn dual_reader_parses_every_golden_legacy_line_identically() {
+    let corpus = include_str!("golden/legacy.jsonl");
+    let mut count = 0usize;
+    for line in corpus.lines().filter(|l| !l.trim().is_empty()) {
+        count += 1;
+        let expected =
+            Event::from_legacy(serde_json::from_str::<LegacyEvent>(line).expect("legacy line"));
+        let dual = Event::from_json_dual(line).expect("dual parses legacy line");
+        assert_eq!(dual, expected);
+        let value: Value = serde_json::from_str(line).expect("json value");
+        assert_eq!(
+            Event::from_value_dual(value).expect("dual value parses legacy line"),
+            expected
+        );
+    }
+    assert_eq!(count, 43);
+}
+
+#[test]
+fn dual_reader_normalises_cdsk_alias_in_both_formats() {
+    let legacy_line = r#"{"id":"synthetic-host/901","at":1700000000000,"host":"synthetic-host","source":"cdsk","kind":"disk.created","subject":{"dataset":"pool/example"},"severity":"info","seq":901,"data":null,"trace":null}"#;
+    let from_legacy = Event::from_json_dual(legacy_line).expect("legacy cdsk reads");
+    assert_eq!(from_legacy.source, Source::from_name(Source::CZFS));
+
+    let cloud_line = r#"{"specversion":"1.0","id":"synthetic-host/901","source":"cdsk","type":"disk.created","subject":"dataset/pool/example","time":"2023-11-14T22:13:20.000Z","host":"synthetic-host","seq":901,"severity":"info","datacontenttype":"application/json","data":null}"#;
+    let from_cloud = Event::from_json_dual(cloud_line).expect("cloud cdsk reads");
+    assert_eq!(from_cloud.source, Source::from_name(Source::CZFS));
+    assert_eq!(from_cloud, from_legacy);
+}
+
+#[test]
+fn dual_reader_parses_cloudevents_with_open_names_and_extensions() {
+    let cloud_text = serde_json::to_string(&json!({
+        "specversion": "1.0",
+        "id": "synthetic-host/500",
+        "source": "cnwd",
+        "type": "node.silent",
+        "subject": "node/n-1",
+        "time": "2023-11-14T22:13:20.250Z",
+        "host": "synthetic-host",
+        "seq": 500,
+        "severity": "warn",
+        "traceid": "trace-open",
+        "datacontenttype": "application/json",
+        "data": {"missed_beats": 3},
+        "customextension": "preserved-by-other-readers"
+    }))
+    .expect("serialise");
+
+    let expected: Event = serde_json::from_str(&cloud_text).expect("direct CloudEvents parse");
+    let dual = Event::from_json_dual(&cloud_text).expect("dual CloudEvents parse");
+    assert_eq!(dual, expected);
+    assert_eq!(dual.source, Source::from_name("cnwd"));
+    assert_eq!(dual.subject, Subject::with_id("node", "n-1"));
+    assert_eq!(dual.trace, Some(TraceId::from("trace-open")));
+}
+
+#[test]
+fn dual_serde_adapter_reads_both_formats_and_writes_legacy_byte_identically() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct WireMessage {
+        #[serde(
+            deserialize_with = "cevt::legacy::dual::deserialize",
+            serialize_with = "cevt::legacy::dual::serialize_legacy"
+        )]
+        event: Event,
+    }
+
+    let corpus = include_str!("golden/legacy.jsonl");
+    let mut count = 0usize;
+    for line in corpus.lines().filter(|l| !l.trim().is_empty()) {
+        count += 1;
+        let expected =
+            Event::from_legacy(serde_json::from_str::<LegacyEvent>(line).expect("legacy line"));
+
+        let legacy_wrapped = format!(r#"{{"event":{line}}}"#);
+        let from_legacy: WireMessage =
+            serde_json::from_str(&legacy_wrapped).expect("wrapper reads legacy");
+        assert_eq!(from_legacy.event, expected);
+
+        let cloud_json = serde_json::to_string(&expected).expect("cloud json");
+        let cloud_wrapped = format!(r#"{{"event":{cloud_json}}}"#);
+        let from_cloud: WireMessage =
+            serde_json::from_str(&cloud_wrapped).expect("wrapper reads CloudEvents");
+        assert_eq!(from_cloud.event, expected);
+
+        let re_emitted = serde_json::to_string(&from_cloud).expect("wrapper writes legacy");
+        assert_eq!(
+            re_emitted, legacy_wrapped,
+            "wrapper emits byte-identical legacy JSON"
+        );
+    }
+    assert_eq!(count, 43);
+
+    // Open source must fail to serialise through serialize_legacy instead of dropping data
+    let open_source_msg = WireMessage {
+        event: EventLog::new("synthetic-host", Source::from_name("cnwd"), 1).emit(
+            Timestamp::from_secs(1_700_000_000),
+            "node.silent",
+            Subject::host(),
+            Severity::Warn,
+            json!(null),
+        ),
+    };
+    assert!(
+        serde_json::to_string(&open_source_msg).is_err(),
+        "unrepresentable open source must be refused"
+    );
+
+    // Open subject must also fail to serialise through serialize_legacy
+    let open_subject_msg = WireMessage {
+        event: EventLog::new("synthetic-host", Source::from_name(Source::CDCT), 2).emit(
+            Timestamp::from_secs(1_700_000_000),
+            "node.silent",
+            Subject::with_id("node", "n-1"),
+            Severity::Warn,
+            json!(null),
+        ),
+    };
+    assert!(
+        serde_json::to_string(&open_subject_msg).is_err(),
+        "unrepresentable open subject must be refused"
+    );
+}
+
+#[test]
+fn dual_reader_rejects_malformed_inputs_in_both_paths() {
+    // Non-object JSON values
+    for bad in ["null", "[]", "42", r#""text""#, "true", "{not json"] {
+        assert!(
+            Event::from_json_dual(bad).is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+    for bad in [
+        json!(null),
+        json!([]),
+        json!(42),
+        json!("text"),
+        json!(true),
+    ] {
+        let err = Event::from_value_dual(bad.clone()).expect_err("non-object refused");
+        assert!(
+            err.to_string().contains("event must be a JSON object"),
+            "unexpected error for {bad:?}: {err}"
+        );
+    }
+
+    let valid_cloud = json!({
+        "specversion": "1.0",
+        "id": "synthetic-host/1",
+        "source": "cwld",
+        "type": "job.finished",
+        "subject": "host",
+        "time": "2023-11-14T22:13:20.000Z",
+        "host": "synthetic-host",
+        "seq": 1,
+        "severity": "info",
+        "datacontenttype": "application/json",
+        "data": null,
+    });
+    assert!(Event::from_value_dual(valid_cloud.clone()).is_ok());
+
+    let valid_legacy = json!({
+        "id": "synthetic-host/1",
+        "at": 1_700_000_000_000u64,
+        "host": "synthetic-host",
+        "source": "cwld",
+        "kind": "job.finished",
+        "subject": "host",
+        "severity": "info",
+        "seq": 1,
+        "data": null,
+        "trace": null,
+    });
+    assert!(Event::from_value_dual(valid_legacy.clone()).is_ok());
+
+    // Unsupported specversion must NOT fall back to legacy even if legacy fields are present
+    let mut unsupported_with_legacy = valid_legacy.clone();
+    unsupported_with_legacy["specversion"] = json!("0.3");
+    assert!(
+        Event::from_value_dual(unsupported_with_legacy).is_err(),
+        "specversion 0.3 must not fall back to legacy"
+    );
+
+    let mut unsupported_cloud = valid_cloud.clone();
+    unsupported_cloud["specversion"] = json!("0.3");
+    assert!(
+        Event::from_value_dual(unsupported_cloud).is_err(),
+        "specversion 0.3 must be refused"
+    );
+
+    // Missing required CloudEvents fields
+    for field in ["id", "source", "type", "time", "host", "seq", "severity"] {
+        let mut v = valid_cloud.clone();
+        v.as_object_mut().expect("object").remove(field);
+        assert!(
+            Event::from_value_dual(v).is_err(),
+            "missing CloudEvents field {field} must be refused"
+        );
+    }
+
+    // Missing required legacy fields
+    for field in [
+        "id", "at", "host", "source", "kind", "subject", "severity", "seq",
+    ] {
+        let mut v = valid_legacy.clone();
+        v.as_object_mut().expect("object").remove(field);
+        assert!(
+            Event::from_value_dual(v).is_err(),
+            "missing legacy field {field} must be refused"
+        );
+    }
+
+    // Invalid timestamps in CloudEvents path
+    for bad_time in [
+        json!("2023-11-14T22:13:20.000+01:00"),
+        json!("2023-11-14T22:13:20.000000Z"),
+        json!("2023-02-29T00:00:00.000Z"),
+        json!("not-a-timestamp"),
+        json!(1_700_000_000_000u64),
+    ] {
+        let mut v = valid_cloud.clone();
+        v["time"] = bad_time.clone();
+        assert!(
+            Event::from_value_dual(v).is_err(),
+            "invalid CloudEvents time {bad_time:?} must be refused"
+        );
+    }
+
+    // Invalid timestamps in legacy path
+    for bad_at in [
+        json!(-1),
+        json!(1.5),
+        json!("2023-11-14T22:13:20.000Z"),
+        json!(null),
+    ] {
+        let mut v = valid_legacy.clone();
+        v["at"] = bad_at.clone();
+        assert!(
+            Event::from_value_dual(v).is_err(),
+            "invalid legacy at {bad_at:?} must be refused"
+        );
+    }
+}
