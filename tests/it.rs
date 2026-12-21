@@ -452,7 +452,7 @@ fn the_catalogue_validates_looks_up_and_checks_emitted_kinds() {
 fn a_catalogue_without_confirmed_by_serialises_byte_identically() {
     // Old JSON (no `confirmed_by` key at all) must parse and re-serialise
     // to the identical text, so stored catalogues and goldens do not change.
-    let old = r#"{"entries":[{"kind":"instance.running","emitter":"cwld","consumers":[],"carrier":"rust channel","severity":null,"payload_fields":[],"state":"exists"}]}"#;
+    let old = r#"{"entries":[{"kind":"instance.running","emitter":"cwld","consumers":[],"carrier":"rust channel","payload_fields":[],"state":"exists"}]}"#;
     let catalogue: Catalogue = serde_json::from_str(old).expect("an old catalogue reads");
     assert_eq!(catalogue.entries[0].confirmed_by, None);
     assert_eq!(

@@ -112,6 +112,15 @@ fn the_catalogue_fits_the_catalogue_schema() {
     assert_valid(&schema, &json(MACHINES_JSON));
     let written = serde_json::to_value(Catalogue::machines().expect("parses")).expect("serialise");
     assert_valid(&schema, &written);
+    // most built-in entries state no severity: it is left out, never `null`
+    let builtin = serde_json::to_value(Catalogue::builtin()).expect("serialise");
+    assert_valid(&schema, &builtin);
+    let read: Catalogue = serde_json::from_value(serde_json::json!({"entries": [
+        {"kind": "instance.running", "emitter": "cwld", "carrier": "channel",
+         "severity": null, "payload_fields": []}
+    ]}))
+    .expect("an older `null` still reads");
+    assert_valid(&schema, &serde_json::to_value(read).expect("serialise"));
 
     let valid = include_str!("../examples/event-catalogue.valid.json");
     assert_valid(&schema, &json(valid));

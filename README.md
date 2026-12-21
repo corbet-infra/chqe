@@ -57,8 +57,8 @@ number in memory, for events that go over a socket or a stream.
   version-controlled machines' catalogue lives in `catalogue/machines.json` (embedded as `MACHINES_JSON` and parsed
   by `Catalogue::machines()`), covering all 54 machine kinds (44 existing, 10 planned: the watchdog's, the landing
   queue's, backups and restore drills) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
-  as the minimal seed for backward compatibility. Optional metadata fields are omitted (not `null`) when absent, so
-  older catalogue JSON reads and writes byte-identically. `Catalogue::to_markdown()` renders any catalogue into a
+  as the minimal seed for backward compatibility. An absent severity or optional metadata field is left out when
+  written, never written as `null`; an older `null` still reads. `Catalogue::to_markdown()` renders any catalogue into a
   deterministic GitHub-Flavored Markdown table. `catalogue/MACHINES.md` and
   `tests/golden/machines.cloudevents.jsonl` are generated from `catalogue/machines.json` and checked byte-for-byte
   by `cargo test`.

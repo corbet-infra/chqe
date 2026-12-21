@@ -56,9 +56,9 @@ pub struct CatalogueEntry {
     /// How the event travels today (`rust channel`, `cdct protocol`,
     /// `json line on standard error`, ...).
     pub carrier: String,
-    /// The urgency the emitter uses, when every emission uses one;
-    /// `null` where the cut recorded none.
-    #[serde(default)]
+    /// The urgency the emitter uses, when every emission uses one; `None`
+    /// where the cut recorded none, and then left out when written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub severity: Option<Severity>,
     /// The payload fields, as far as known; empty means not recorded, not
     /// "payload is empty". An emitter need not send all of them in every
