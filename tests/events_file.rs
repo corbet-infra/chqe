@@ -202,6 +202,36 @@ fn events_file_keeps_whole_lines_only_when_a_write_falls_short() {
     assert_eq!(number(&writer(&path)), next);
 }
 
+/// The same limit stops the unfinished line on its way to `<FILE>.torn`: what
+/// arrived there goes again, or each retry would add to it.
+#[cfg(unix)]
+#[test]
+fn events_file_keeps_no_half_copy_of_a_torn_line() {
+    let dir = scratch("half");
+    let path = dir.join("net.jsonl");
+    let torn = "x".repeat(8000);
+    fs::write(&path, &torn).expect("an unfinished line");
+    fs::write(dir.join("net.jsonl.torn"), "earlier\n").expect("an earlier one");
+    fs::write(dir.join("net.jsonl.seq"), "1").expect("set");
+    let output = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 4; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().expect("this test binary"))
+        .args(CHILD)
+        .env("CEVT_TEST_EVENTS_FILE", &path)
+        .env("CEVT_TEST_APPENDS", "1")
+        .output()
+        .expect("a writer under a limit");
+    let said = String::from_utf8(output.stdout).expect("UTF-8");
+    assert!(said.contains("refused"), "{said}");
+    let aside = || fs::read_to_string(dir.join("net.jsonl.torn")).expect("set aside");
+    assert_eq!(aside(), "earlier\n");
+    assert_eq!(fs::read_to_string(&path).expect("the events file"), torn);
+
+    // with room again the line moves over, once
+    assert_eq!(number(&writer(&path)), 1);
+    assert_eq!(aside(), format!("earlier\n{torn}\n"));
+}
+
 #[test]
 fn events_file_does_not_start_anew_when_nothing_says_where_it_was() {
     let dir = scratch("seed");

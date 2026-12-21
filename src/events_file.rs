@@ -38,7 +38,10 @@
 //!   on a host one events file.
 //! - **`Ok` means the line is in the file and synced.** An `Err` means that no
 //!   event was appended. Its number goes to the next one, unless `.seq` cannot
-//!   be put back, which leaves a gap.
+//!   be put back, or the sync failed: then a reader may already have taken the
+//!   line, which is cut off and leaves a gap. The directory is not synced, so
+//!   after a power cut `.seq` may be an older one; if the file was rotated
+//!   since, a number can come again.
 //! - **One event per line, each readable.** An event that [`Event`] could not
 //!   be read from again is refused. A line that a writer did not finish was
 //!   never reported as written: the next writer moves it to `<FILE>.torn`. A
@@ -306,11 +309,10 @@ impl EventsFile {
             Some((at, bytes)) => set_aside(&path, &file, at, &bytes).is_err(),
             None => end.open,
         };
-        let length = file.metadata().map_err(failed)?.len();
 
-        let next = seq
-            .checked_add(1)
-            .ok_or_else(|| EventsFileError::Seed(seed.clone()))?;
+        if seq == u64::MAX {
+            return Err(EventsFileError::Seed(seed));
+        }
         number(&mut event, seq);
         let mut line = if newline_first {
             "\n".to_owned()
@@ -319,19 +321,7 @@ impl EventsFile {
         };
         line.push_str(&serde_json::to_string(&event).map_err(|error| failed(error.into()))?);
         line.push('\n');
-        // The number is taken before the line is written: a writer that stops
-        // here or later cannot leave it to be given again.
-        write_seed(&path, next).map_err(failed)?;
-        if let Err(error) = file
-            .write_all(line.as_bytes())
-            .and_then(|()| file.sync_data())
-        {
-            // Take back what of the line arrived, and the number with it. The
-            // error of the append is the one to report.
-            let _ = file.set_len(length);
-            let _ = write_seed(&path, seq);
-            return Err(failed(error));
-        }
+        put(&path, &mut file, &line, seq, File::sync_data).map_err(failed)?;
         Ok(event)
     }
 }
@@ -386,6 +376,35 @@ fn lock_within(file: &File, limit: Duration) -> io::Result<bool> {
     }
 }
 
+/// Append the line of the event with number `seq`, which is below `u64::MAX`,
+/// to the events file of `path`, open as `file`, and make it last with `sync`.
+/// On an error the line is cut off again; the error of the append is the one to
+/// report.
+fn put(
+    path: &Path,
+    file: &mut File,
+    line: &str,
+    seq: u64,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
+    let length = file.metadata()?.len();
+    // The number is taken before the line is written: a writer that stops here
+    // or later cannot leave it to be given again.
+    write_seed(path, seq + 1)?;
+    if let Err(error) = file.write_all(line.as_bytes()) {
+        // no reader had the line, so the number goes back too
+        let _ = file.set_len(length);
+        let _ = write_seed(path, seq);
+        return Err(error);
+    }
+    if let Err(error) = sync(file) {
+        // a reader may have taken the line: its number stays taken
+        let _ = file.set_len(length);
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Replace the sequence file in one step, so that it is never half written.
 fn write_seed(path: &Path, next: u64) -> io::Result<()> {
     let part = beside(path, ".seq.tmp");
@@ -398,9 +417,16 @@ fn write_seed(path: &Path, next: u64) -> io::Result<()> {
 /// Move the unfinished last line, which begins at `at`, to `<FILE>.torn`.
 fn set_aside(path: &Path, file: &File, at: u64, bytes: &[u8]) -> io::Result<()> {
     let mut aside = open(&beside(path, ".torn"))?;
-    aside.write_all(bytes)?;
-    aside.write_all(b"\n")?;
-    aside.sync_data()?;
+    let length = aside.metadata()?.len();
+    let kept = aside
+        .write_all(bytes)
+        .and_then(|()| aside.write_all(b"\n"))
+        .and_then(|()| aside.sync_data());
+    if let Err(error) = kept {
+        // half a copy would stay, and the next try would add to it
+        let _ = aside.set_len(length);
+        return Err(error);
+    }
     file.set_len(at)
 }
 
@@ -506,5 +532,33 @@ fn tail(file: &mut File) -> io::Result<End> {
             });
         }
         window *= 16;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader may take a line as soon as it is written, so the number of a
+    /// line that could not be synced is not given again.
+    #[test]
+    fn a_failed_sync_leaves_a_gap() {
+        let dir = std::env::temp_dir().join(format!("cevt-sync-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("make a directory");
+        let path = dir.join("net.jsonl");
+        let mut file = open(&path).expect("the events file");
+
+        let mut seen = String::new();
+        let failed = put(&path, &mut file, "a line\n", 3, |_| {
+            seen = fs::read_to_string(&path)?;
+            Err(io::Error::other("no sync"))
+        });
+
+        assert!(failed.is_err());
+        assert_eq!(seen, "a line\n", "a reader could take it");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "");
+        let seed = fs::read_to_string(beside(&path, ".seq")).expect("read");
+        assert_eq!(seed, "4\n");
+        fs::remove_dir_all(&dir).expect("clean up");
     }
 }

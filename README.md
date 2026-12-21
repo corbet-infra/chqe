@@ -127,7 +127,9 @@ and the empty `<FILE>.lock` that writers take turns through:
 - No number is given twice: it is taken in `.seq` before its event is written. A writer killed in between leaves a
   gap. Consumers tell events apart by source and id: a deployment gives each source on a host one events file.
 - `Ok` means the line is in the file and synced. An `Err` means nothing was appended; the number goes to the next
-  event, unless `.seq` cannot be put back.
+  event, unless `.seq` cannot be put back, or the sync failed: then a reader may already have taken the line, which is
+  cut off and leaves a gap. The directory is not synced, so after a power cut `.seq` may be an older one; if the file
+  was rotated since, a number can come again.
 - Each line is one readable event: an event that could not be read again (a time after the year 9999, a payload nested
   too deeply) is refused. A line a writer did not finish was never reported; the next writer moves it to
   `<FILE>.torn`, so a reader takes only lines that end in a newline.
