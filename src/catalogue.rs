@@ -16,7 +16,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::event::{Severity, is_valid_kind};
+use crate::event::{EventLog, Severity, Source, Subject, Timestamp, is_valid_kind};
 
 /// The version-controlled machines' event catalogue as raw JSON, embedded from
 /// `catalogue/machines.json`.
@@ -502,6 +502,67 @@ impl Catalogue {
             );
         }
         out
+    }
+
+    /// Render one canonical CloudEvents 1.0 JSON line per example across all
+    /// entries in catalogue order, using synthetic `host`, monotonic sequence
+    /// numbers starting at `1`, and timestamps `base_at + seq` milliseconds.
+    ///
+    /// Pure and deterministic: validates the catalogue first, reads no clock,
+    /// and performs no I/O.
+    pub fn to_cloudevents_jsonl(
+        &self,
+        host: &str,
+        base_at: Timestamp,
+    ) -> Result<String, CatalogueError> {
+        self.validate()?;
+        let mut out = String::new();
+        let mut seq = 1u64;
+        for entry in &self.entries {
+            let subject = example_subject(entry);
+            let severity = entry.severity.unwrap_or(Severity::Info);
+            for example in &entry.examples {
+                let mut log = EventLog::new(host, Source::from_name(&entry.emitter), seq);
+                let event = log
+                    .try_emit(
+                        Timestamp::from_millis(base_at.as_millis().saturating_add(seq)),
+                        entry.kind.clone(),
+                        subject.clone(),
+                        severity,
+                        example.clone(),
+                    )
+                    .map_err(|err| CatalogueError::InvalidKind(err.0))?;
+                // Serialising a catalogue example cannot fail: the payload is
+                // already a JSON value and every other field is a string.
+                let line = serde_json::to_string(&event).expect("event serialises");
+                out.push_str(&line);
+                out.push('\n');
+                seq = seq.saturating_add(1);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The synthetic subject an entry's examples are emitted about.
+///
+/// Deterministic and derived only from the entry: the family (`ownership`)
+/// decides first where it names a shape, then the well-known kind prefixes,
+/// and anything else is about one synthetic instance.
+fn example_subject(entry: &CatalogueEntry) -> Subject {
+    match entry.ownership.as_deref() {
+        Some("chqf") if entry.kind.starts_with("save.") => Subject::instance("example-vm"),
+        Some("chqf") => Subject::dataset("pool/example"),
+        Some("chqh") => Subject::with_id("node", "node-0"),
+        Some("chqn") => Subject::with_id("net", "example-unit"),
+        Some("cid") => Subject::with_id("ref", "main"),
+        Some("chqq") => Subject::with_id("head", "0000000000000000000000000000000000000000"),
+        _ if entry.kind.starts_with("gpu.") => Subject::tenant("gpu-tenant-0"),
+        _ if entry.kind.starts_with("holder.") || entry.kind.starts_with("admission.") => {
+            Subject::holder("gpu-holder-0")
+        }
+        _ if entry.kind.starts_with("job.") || entry.kind.starts_with("plan.") => Subject::host(),
+        _ => Subject::instance("example-vm"),
     }
 }
 

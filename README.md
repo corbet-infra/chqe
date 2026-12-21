@@ -51,11 +51,13 @@ per-host sequence survives a restart — as the envelope did before, in `cdrv`.
   fields, exists/planned, plus optional `confirmed_by`, `ownership`, `sensitivity`, `ordering_scope` and `examples`),
   with whole-catalogue validation, lookup, and a check an emitter runs over every kind it emits — a kind nobody
   declared fails its test instead of travelling unlisted. The version-controlled machines' catalogue lives in
-  `catalogue/machines.json` (embedded as `MACHINES_JSON` and parsed by `Catalogue::machines()`), covering all 38
-  machine kinds with metadata and synthetic payload examples; `Catalogue::builtin()` remains as the minimal seed for
-  backward compatibility. Optional metadata fields are omitted (not `null`) when absent, so older catalogue JSON reads
-  and writes byte-identically. `Catalogue::to_markdown()` renders any catalogue into a deterministic GitHub-Flavored
-  Markdown table.
+  `catalogue/machines.json` (embedded as `MACHINES_JSON` and parsed by `Catalogue::machines()`), covering all 50
+  machine kinds (42 existing, 8 planned) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
+  as the minimal seed for backward compatibility. Optional metadata fields are omitted (not `null`) when absent, so
+  older catalogue JSON reads and writes byte-identically. `Catalogue::to_markdown()` renders any catalogue into a
+  deterministic GitHub-Flavored Markdown table. `catalogue/MACHINES.md` and
+  `tests/golden/machines.cloudevents.jsonl` are generated from `catalogue/machines.json` and checked byte-for-byte by
+  `cargo test`.
 - The **retry rule**: a sender knows the state it announced and retries, bounded and with a growing pause, until the
   receiver reports that state; the receiver converges on the newest pointer, never on the payload.
   `RetryPolicy::relay()` carries the landed numbers (first wait 2 s, doubling to 64 s, 300 s bound) and

@@ -756,7 +756,7 @@
         { "name": "unit", "description": "systemd unit whose stream carried the line" },
         { "name": "line", "description": "observed network table line" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqn",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
@@ -775,7 +775,7 @@
         { "name": "unit", "description": "systemd unit whose stream carried the line" },
         { "name": "line", "description": "observed network table line" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqn",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
@@ -794,7 +794,7 @@
         { "name": "unit", "description": "systemd unit whose stream carried the line" },
         { "name": "line", "description": "observed network table line" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqn",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
@@ -813,7 +813,7 @@
         { "name": "unit", "description": "systemd unit whose stream carried the line" },
         { "name": "line", "description": "observed network table line" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqn",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
@@ -832,7 +832,7 @@
         { "name": "unit", "description": "systemd unit whose stream carried the line" },
         { "name": "line", "description": "observed network table line" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqn",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
@@ -851,7 +851,7 @@
         { "name": "unit", "description": "systemd unit whose stream carried the line" },
         { "name": "line", "description": "observed network table line" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqn",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
@@ -870,7 +870,7 @@
         { "name": "unit", "description": "systemd unit whose stream carried the line" },
         { "name": "line", "description": "observed network table line" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqn",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",

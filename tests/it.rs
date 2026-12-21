@@ -1115,7 +1115,7 @@ fn validation_refuses_empty_or_whitespace_optional_metadata_fields() {
 }
 
 #[test]
-fn machines_catalogue_carries_the_new_emitters_planned_kinds() {
+fn machines_catalogue_carries_the_new_emitters_kinds() {
     let machines = Catalogue::machines().expect("catalogue/machines.json parses");
     machines
         .validate()
@@ -1167,13 +1167,22 @@ fn machines_catalogue_carries_the_new_emitters_planned_kinds() {
         .check_emitted(fra_train)
         .expect("fra-train kinds are catalogued");
 
+    for entry in machines.by_emitter("netevents") {
+        assert_eq!(entry.state, EntryState::Exists, "{}", entry.kind);
+    }
+    for entry in machines
+        .by_emitter("cidq")
+        .into_iter()
+        .chain(machines.by_emitter("fra-train"))
+    {
+        assert_eq!(entry.state, EntryState::Planned, "{}", entry.kind);
+    }
     for entry in machines
         .by_emitter("netevents")
         .into_iter()
         .chain(machines.by_emitter("cidq"))
         .chain(machines.by_emitter("fra-train"))
     {
-        assert_eq!(entry.state, EntryState::Planned, "{}", entry.kind);
         assert_eq!(
             entry.ordering_scope.as_deref(),
             Some("per-host monotonic seq"),
@@ -1212,6 +1221,76 @@ fn machines_catalogue_carries_the_new_emitters_planned_kinds() {
     }
 
     assert_eq!(round_trip(&machines), machines);
+}
+
+#[test]
+fn generated_machines_markdown_matches_catalogue_exactly() {
+    let committed = include_str!("../catalogue/MACHINES.md");
+    let generated = Catalogue::machines()
+        .expect("catalogue/machines.json parses")
+        .to_markdown("The machines catalogue");
+    assert_eq!(
+        committed, generated,
+        "catalogue/MACHINES.md must be regenerated from catalogue/machines.json"
+    );
+    assert!(generated.ends_with('\n'));
+    assert_eq!(generated.lines().count(), 54);
+}
+
+#[test]
+fn generated_machines_cloudevents_fixtures_match_catalogue_and_round_trip() {
+    let machines = Catalogue::machines().expect("catalogue/machines.json parses");
+    let committed = include_str!("golden/machines.cloudevents.jsonl");
+    let generated = machines
+        .to_cloudevents_jsonl("synthetic-host", Timestamp::from_millis(1_700_000_000_000))
+        .expect("the machines catalogue renders examples");
+    assert_eq!(
+        committed, generated,
+        "tests/golden/machines.cloudevents.jsonl must be regenerated from catalogue/machines.json"
+    );
+    assert!(generated.ends_with('\n'));
+
+    let lines: Vec<&str> = generated.lines().collect();
+    assert_eq!(lines.len(), 50);
+    let kinds: Vec<&str> = machines.kinds().collect();
+    assert_eq!(kinds.len(), 50);
+
+    let mut legacy_checked = 0usize;
+    let mut open_checked = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        let expected_seq = (index + 1) as u64;
+        let value: Value = serde_json::from_str(line).expect("fixture line is JSON");
+        assert_eq!(value["specversion"], json!("1.0"), "line {}", index + 1);
+        let direct: Event = serde_json::from_str(line).expect("direct CloudEvents parse");
+        let dual = Event::from_json_dual(line).expect("dual CloudEvents parse");
+        assert_eq!(dual, direct, "line {} dual/direct mismatch", index + 1);
+        assert_eq!(direct.seq, expected_seq, "line {} seq", index + 1);
+        assert_eq!(direct.kind, kinds[index], "line {} kind", index + 1);
+        assert_eq!(direct.host, "synthetic-host", "line {} host", index + 1);
+        if direct.source.is_known() {
+            let legacy = direct.to_legacy().expect("known source converts to legacy");
+            let legacy_json = serde_json::to_string(&legacy).expect("serialise legacy");
+            let round_tripped =
+                Event::from_json_dual(&legacy_json).expect("dual parses legacy round-trip");
+            assert_eq!(
+                round_tripped,
+                direct,
+                "line {} legacy round-trip",
+                index + 1
+            );
+            legacy_checked += 1;
+        } else {
+            assert!(
+                direct.to_legacy().is_err(),
+                "line {} open source {} must be refused in legacy form",
+                index + 1,
+                direct.source.as_str()
+            );
+            open_checked += 1;
+        }
+    }
+    assert_eq!(legacy_checked, 35);
+    assert_eq!(open_checked, 15);
 }
 
 struct FakeClock {
