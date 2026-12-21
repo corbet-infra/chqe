@@ -10,7 +10,7 @@ is one, at the repository root.
 
 | Package | Kind | What | Where | Consumer |
 |---|---|---|---|---|
-| `cevt` | Rust crate: library, no binaries | The one event envelope in the CloudEvents 1.0 JSON format, a lossless conversion to and from the envelope's earlier wire shape, the catalogue of the machines' events as data, the one writer of an events file, and the retry rule as a pure policy. Its only I/O is that writer; no clock reads, no threads | `.` (`src/`, `tests/`) | the machine tools that emit or follow events today in `cdrv`'s envelope (the conductor, the workload runtime, the storage component and the Linux driver), and later the `cid` and `cot` families, each as a git dependency |
+| `cevt` | Rust crate: library, no binaries | The one event envelope in the CloudEvents 1.0 JSON format, a lossless conversion to and from the envelope's earlier wire shape, the catalogue of the machines' events as data, the one writer of an events file, and the retry rule as a pure policy. Its only I/O is that writer; no wall clock reads, no threads | `.` (`src/`, `tests/`) | the machine tools that emit or follow events today in `cdrv`'s envelope (the conductor, the workload runtime, the storage component and the Linux driver), and later the `cid` and `cot` families, each as a git dependency |
 
 ## `cevt`
 
@@ -116,7 +116,8 @@ if let Err(error) = events.append(at, "net.link", Subject::with_id("net", unit),
 | `events.append(at, kind, subject, severity, data)` | appends one event and returns it with its number and id |
 | `events.append_event(event)` | the same for an event built with an `EventLog`; host, number and id become the file's |
 | `events.path()` | the events file |
-| `EventsFileError` | why nothing was appended: host, source, kind, subject, unreadable event, sequence file, file system |
+| `events.with_wait_limit(duration)` | the writer, giving up an append that has waited this long for the lock |
+| `EventsFileError` | why nothing was appended: host, source, kind, subject, unreadable event, sequence file, lock wait, file system |
 
 What holds, in `<FILE>` (one CloudEvents 1.0 JSON event per line), `<FILE>.seq` (the next number as decimal text)
 and the empty `<FILE>.lock` that writers take turns through:
@@ -135,7 +136,8 @@ and the empty `<FILE>.lock` that writers take turns through:
 - A link is followed: `.seq`, `.lock` and `.torn` stand beside the file it leads to.
 - Nothing is made before the first event.
 - An append waits as long as another writer or a rotation has the lock, so a stopped or slow holder holds up the
-  others.
+  others. A tool that must go on sets a limit with `with_wait_limit`: past it the append is `Busy` and nothing is
+  appended.
 
 ### Schemas
 

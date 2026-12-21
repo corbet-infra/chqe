@@ -52,12 +52,16 @@
 //! - **Nothing is made before the first event**: a dry run that appends
 //!   nothing leaves no file.
 //! - **An append waits** as long as another writer or a rotation has the lock,
-//!   so a stopped or slow holder holds up the others.
+//!   so a stopped or slow holder holds up the others. A tool that must go on
+//!   sets a limit ([`EventsFile::with_wait_limit`]); past it the append is
+//!   [`Busy`](EventsFileError::Busy) and nothing is appended.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::de::IgnoredAny;
 use serde_json::Value;
@@ -95,6 +99,9 @@ pub enum EventsFileError {
     /// The line would not read back as an event: a time after the year 9999,
     /// for example, or a payload nested too deeply.
     Unreadable(serde_json::Error),
+    /// The lock was held by another for longer than the limit set with
+    /// [`EventsFile::with_wait_limit`].
+    Busy(PathBuf),
     /// The file system refused.
     Io {
         /// The events file.
@@ -113,6 +120,11 @@ impl fmt::Display for EventsFileError {
             Self::Subject(error) => error.fmt(f),
             Self::Seed(path) => write!(f, "{}: no number to go on from", path.display()),
             Self::Unreadable(error) => write!(f, "the event would not read back: {error}"),
+            Self::Busy(path) => write!(
+                f,
+                "{}: its lock was held for longer than the wait limit",
+                path.display()
+            ),
             Self::Io { path, error } => write!(f, "events file {}: {error}", path.display()),
         }
     }
@@ -170,6 +182,7 @@ pub struct EventsFile {
     path: PathBuf,
     host: String,
     source: Source,
+    wait_limit: Option<Duration>,
 }
 
 impl EventsFile {
@@ -189,7 +202,17 @@ impl EventsFile {
             path: path.into(),
             host: host.to_owned(),
             source,
+            wait_limit: None,
         })
+    }
+
+    /// This writer, with a limit on how long an append waits for its turn.
+    /// Past it the append returns [`EventsFileError::Busy`] and nothing is
+    /// appended. Without a limit an append waits as long as the lock is held.
+    #[must_use]
+    pub fn with_wait_limit(mut self, limit: Duration) -> Self {
+        self.wait_limit = Some(limit);
+        self
     }
 
     /// The events file.
@@ -252,7 +275,14 @@ impl EventsFile {
         // The turn is held on a file of its own, which nothing rotates, and the
         // events file is opened only then: the one that is there now.
         let turn = open(&beside(&path, ".lock")).map_err(failed)?;
-        turn.lock().map_err(failed)?;
+        match self.wait_limit {
+            None => turn.lock().map_err(failed)?,
+            Some(limit) => {
+                if !lock_within(&turn, limit).map_err(failed)? {
+                    return Err(EventsFileError::Busy(self.path.clone()));
+                }
+            }
+        }
         let mut file = open(&path).map_err(failed)?;
         let end = tail(&mut file).map_err(failed)?;
 
@@ -333,6 +363,26 @@ fn resolve(path: &Path) -> PathBuf {
     match fs::canonicalize(dir) {
         Ok(dir) => dir.join(name),
         Err(_) => path,
+    }
+}
+
+/// Whether the lock was had within `limit`. No call waits for a lock with a
+/// limit, so it is tried again, in steps that grow to 10 ms.
+fn lock_within(file: &File, limit: Duration) -> io::Result<bool> {
+    let started = Instant::now();
+    let mut step = Duration::from_micros(100);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(TryLockError::Error(error)) => return Err(error),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let left = limit.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        thread::sleep(step.min(left));
+        step = (step * 2).min(Duration::from_millis(10));
     }
 }
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cevt::{
     Event, EventLog, EventsFile, EventsFileError, Severity, Source, Subject, Timestamp, host_name,
@@ -493,6 +493,45 @@ fn events_file_writes_nothing_it_could_not_read_back() {
     }
     assert!(!path.exists(), "a refused event makes no file");
     assert_eq!(number(&events), 1);
+}
+
+/// With a limit, a lock that is not given up fails the append instead of
+/// holding up the tool for good.
+#[test]
+fn events_file_gives_up_waiting_at_the_limit_set() {
+    let dir = scratch("limit");
+    let path = dir.join("net.jsonl");
+    let events = writer(&path).with_wait_limit(Duration::from_millis(200));
+    assert_eq!(number(&events), 1);
+    let turn = fs::File::options()
+        .read(true)
+        .append(true)
+        .open(dir.join("net.jsonl.lock"))
+        .expect("the lock file");
+
+    turn.lock().expect("take the turn");
+    let started = Instant::now();
+    let refused = link(&events);
+    assert!(
+        matches!(refused, Err(EventsFileError::Busy(_))),
+        "{refused:?}"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    assert_eq!(seed(&path), "2", "no number was taken");
+    assert_eq!(numbers_of_all(&path), [1]);
+    turn.unlock().expect("give up the turn");
+    assert_eq!(number(&events), 2);
+
+    // a lock that is given up in time is waited for
+    let patient = writer(&path).with_wait_limit(Duration::from_secs(60));
+    turn.lock().expect("take the turn");
+    let seq = thread::scope(|scope| {
+        let waiting = scope.spawn(|| number(&patient));
+        thread::sleep(Duration::from_millis(50));
+        turn.unlock().expect("give up the turn");
+        waiting.join().expect("appended")
+    });
+    assert_eq!(seq, 3);
 }
 
 /// How the test binary is run as a process that only writes events.
