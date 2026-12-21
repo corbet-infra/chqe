@@ -27,7 +27,7 @@ bounded retry schedule. Sending, timing and rotating belong to the caller; the r
 truth the sender retries against.
 
 **Where it runs.** Inside every emitter and consumer process that takes `cevt` as a dependency. **State.** Only what
-the events file writer keeps: the file and its `.seq`. An `EventLog` holds the host, the source and the next sequence
+the events file writer keeps: the file, its `.seq` and its `.lock`. An `EventLog` holds the host, the source and the next sequence
 number in memory, for events that go over a socket or a stream.
 
 ### What it carries
@@ -116,18 +116,24 @@ if let Err(error) = events.append(at, "net.link", Subject::with_id("net", unit),
 | `events.append(at, kind, subject, severity, data)` | appends one event and returns it with its number and id |
 | `events.append_event(event)` | the same for an event built with an `EventLog`; host, number and id become the file's |
 | `events.path()` | the events file |
-| `EventsFileError` | why nothing was appended: host, source, kind, subject, sequence file, file system |
+| `EventsFileError` | why nothing was appended: host, source, kind, subject, unreadable event, sequence file, file system |
 
-What holds, in `<FILE>` (one CloudEvents 1.0 JSON event per line) and `<FILE>.seq` (the next number as decimal text):
+What holds, in `<FILE>` (one CloudEvents 1.0 JSON event per line), `<FILE>.seq` (the next number as decimal text)
+and the empty `<FILE>.lock` that writers take turns through:
 
 - The next number is the larger of what `.seq` says and one past the last event in the file, else 1. It survives a
   restart, a lost or outdated `.seq` and a rotation that keeps `.seq`.
-- An `Err` means nothing was appended and no number was used.
-- Appends lock the file, so two processes writing one file never take the same number. Consumers tell events apart
-  by source and id: a deployment gives each source on a host one events file.
-- The file is only appended to and is opened anew for each event, so rotating it needs no signal. A line left
-  unfinished by a crash stays on its own line.
+- No number is given twice: it is taken in `.seq` before its event is written. A writer killed in between leaves a
+  gap. Consumers tell events apart by source and id: a deployment gives each source on a host one events file.
+- An `Err` means nothing was appended. The number goes to the next event, unless `.seq` cannot be put back.
+- What is written reads back: an event that could not be read again (a time after the year 9999, a payload nested
+  too deeply) is refused.
+- The file is only appended to and is opened anew for each event, so rotating it needs no signal. Rotation moves
+  `<FILE>` alone: `.seq` and `.lock` stay while an emitter runs. A line left unfinished by a crash stays on its own
+  line.
 - Nothing is made before the first event.
+- An append waits as long as another writer has the lock, so a stopped writer holds up the others.
+- `Ok` is not synced to the disk: a power cut can lose the last events, and their numbers may then be given again.
 
 ### Schemas
 

@@ -667,7 +667,9 @@ pub struct Event {
     pub subject: Subject,
     /// Its urgency.
     pub severity: Severity,
-    /// Per-host, monotonic; a gap is a bug.
+    /// Per-host, monotonic, never given twice. A gap is an event that is
+    /// missing: lost on the way, or never written by a writer that was killed
+    /// after taking the number.
     pub seq: u64,
     /// The kind-specific payload.
     pub data: Value,

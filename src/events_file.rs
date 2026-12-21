@@ -2,8 +2,10 @@
 //! touches the file system.
 //!
 //! An events file holds one event per line, in the CloudEvents 1.0 JSON
-//! format, appended. Beside `<FILE>` stands `<FILE>.seq` with the number of
-//! the next event as plain decimal text.
+//! format, appended. Beside `<FILE>` stand `<FILE>.seq` with the number of
+//! the next event as plain decimal text and the empty `<FILE>.lock` that
+//! writers take turns through. Whatever rotates the events file moves `<FILE>`
+//! alone: the other two stay where they are while an emitter runs.
 //!
 //! ```no_run
 //! use cevt::{EventsFile, Severity, Subject, Timestamp, host_name};
@@ -30,17 +32,24 @@
 //!   says and one past the last event in the file, and 1 when neither says
 //!   anything. So it survives a restart, a lost or outdated `.seq` and a
 //!   rotation of the file that keeps `.seq`.
-//! - **A failed append uses up no number.** An `Err` means that no event was
-//!   appended.
-//! - **No number is given twice by one file.** Appends take an advisory lock
-//!   on the file, so two processes writing to it do not collide. A consumer
+//! - **No number is given twice.** Appends take turns through a lock on
+//!   `<FILE>.lock`, and a number is taken in `.seq` before its event is
+//!   written. A writer that is killed in between leaves a gap. A consumer
 //!   tells events apart by source and id, so a deployment gives each source
 //!   on a host one events file.
+//! - **An `Err` means that no event was appended.** Its number goes to the next
+//!   one, unless `.seq` cannot be put back, which leaves a gap.
+//! - **What is written reads back.** An event that [`Event`] could not be read
+//!   from again is refused.
 //! - **The file is only appended to**, and opened anew for each event, so
 //!   rotating it away needs no signal. A line that a crash left unfinished
 //!   stays on its own line.
 //! - **Nothing is made before the first event**: a dry run that appends
 //!   nothing leaves no file.
+//! - **An append waits** as long as another writer has the lock, so a stopped
+//!   writer holds up the others.
+//! - **`Ok` is not synced to the disk.** A power cut can lose the last events,
+//!   and their numbers may then be given again.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -74,9 +83,13 @@ pub enum EventsFileError {
     /// A subject that cannot be written: an empty kind or id, or a `/` in
     /// the kind.
     Subject(InvalidSubject),
-    /// `<FILE>.seq` holds no number and the events file holds no event to
-    /// continue from. Writing 1 into it starts the numbers anew.
+    /// `<FILE>.seq` is missing or holds no number, and no event to continue
+    /// from was found at the end of the events file. Writing the next number
+    /// into it, or 1 to start anew, lets the appends go on.
     Seed(PathBuf),
+    /// The line would not read back as an event: a time after the year 9999,
+    /// for example, or a payload nested too deeply.
+    Unreadable(serde_json::Error),
     /// The file system refused.
     Io {
         /// The events file.
@@ -95,9 +108,10 @@ impl fmt::Display for EventsFileError {
             Self::Subject(error) => error.fmt(f),
             Self::Seed(path) => write!(
                 f,
-                "{}: no number in it, and no event to continue from",
+                "{}: no number in it, and no event found to continue from",
                 path.display()
             ),
+            Self::Unreadable(error) => write!(f, "the event would not read back: {error}"),
             Self::Io { path, error } => write!(f, "events file {}: {error}", path.display()),
         }
     }
@@ -107,6 +121,7 @@ impl std::error::Error for EventsFileError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { error, .. } => Some(error),
+            Self::Unreadable(error) => Some(error),
             _ => None,
         }
     }
@@ -219,6 +234,8 @@ impl EventsFile {
     }
 
     fn write(&self, mut event: Event) -> Result<Event, EventsFileError> {
+        event.host.clone_from(&self.host);
+        number(&mut event, 0);
         check(&event)?;
         let failed = |error| EventsFileError::Io {
             path: self.path.clone(),
@@ -230,16 +247,13 @@ impl EventsFile {
         {
             fs::create_dir_all(parent).map_err(failed)?;
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .open(&self.path)
-            .map_err(failed)?;
-        // Held until the file is closed: one append at a time.
-        file.lock().map_err(failed)?;
+        // The turn is held on a file of its own, which nothing rotates, and the
+        // events file is opened only then: the one that is there now.
+        let turn = open(&beside(&self.path, ".lock")).map_err(failed)?;
+        turn.lock().map_err(failed)?;
+        let mut file = open(&self.path).map_err(failed)?;
         let length = file.metadata().map_err(failed)?.len();
-        let (last, unfinished) = tail(&mut file, length).map_err(failed)?;
+        let (last, unfinished, searched_all) = tail(&mut file, length).map_err(failed)?;
 
         let seed = beside(&self.path, ".seq");
         let after_last = last.map(|seq| seq.saturating_add(1));
@@ -248,16 +262,14 @@ impl EventsFile {
                 Ok(said) => said.max(after_last.unwrap_or(1)).max(1),
                 Err(_) => after_last.ok_or_else(|| EventsFileError::Seed(seed.clone()))?,
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => after_last.unwrap_or(1),
+            // 1 is right only for a file known to hold no event.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => after_last
+                .or(searched_all.then_some(1))
+                .ok_or_else(|| EventsFileError::Seed(seed.clone()))?,
             Err(error) => after_last.ok_or_else(|| failed(error))?,
         };
-        // Written before the event too: a sequence file that cannot be
-        // written refuses the event while nothing has been appended yet.
-        self.write_seed(&seed, seq).map_err(failed)?;
 
-        event.id = EventId(format!("{}/{seq}", self.host));
-        event.host.clone_from(&self.host);
-        event.seq = seq;
+        number(&mut event, seq);
         let mut line = if unfinished {
             "\n".to_owned()
         } else {
@@ -265,13 +277,17 @@ impl EventsFile {
         };
         line.push_str(&serde_json::to_string(&event).map_err(|error| failed(error.into()))?);
         line.push('\n');
+        // The number is taken before the line is written: a writer that stops
+        // here or later cannot leave it to be given again.
+        self.write_seed(&seed, seq.saturating_add(1))
+            .map_err(failed)?;
         if let Err(error) = file.write_all(line.as_bytes()) {
-            // Take back what of the line arrived; the error is the one to report.
+            // Take back what of the line arrived, and the number with it. The
+            // error of the append is the one to report.
             let _ = file.set_len(length);
+            let _ = self.write_seed(&seed, seq);
             return Err(failed(error));
         }
-        // Should this fail, the line just written still says where we are.
-        let _ = self.write_seed(&seed, seq.saturating_add(1));
         Ok(event)
     }
 
@@ -283,7 +299,23 @@ impl EventsFile {
     }
 }
 
-/// What the `machine-event` schema asks of the values a caller gives.
+/// The number of an event and the id that carries it.
+fn number(event: &mut Event, seq: u64) {
+    event.id = EventId(format!("{}/{seq}", event.host));
+    event.seq = seq;
+}
+
+/// Open for reading and appending, and make the file if there is none.
+fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path)
+}
+
+/// What the `machine-event` schema asks of the values a caller gives, and that
+/// the line can be read back.
 fn check(event: &Event) -> Result<(), EventsFileError> {
     if event.source.as_str().is_empty() {
         return Err(EventsFileError::Source(InvalidSource(String::new())));
@@ -297,6 +329,9 @@ fn check(event: &Event) -> Result<(), EventsFileError> {
             subject.to_cloud_string(),
         )));
     }
+    serde_json::to_string(event)
+        .and_then(|line| serde_json::from_str::<Event>(&line))
+        .map_err(EventsFileError::Unreadable)?;
     Ok(())
 }
 
@@ -307,9 +342,9 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The number of the last event in the file, and whether the file ends in the
-/// middle of a line.
-fn tail(file: &mut File, length: u64) -> io::Result<(Option<u64>, bool)> {
+/// The number of the last event in the file, whether the file ends in the
+/// middle of a line, and whether the search reached the start of the file.
+fn tail(file: &mut File, length: u64) -> io::Result<(Option<u64>, bool, bool)> {
     let mut window = 4096;
     loop {
         let start = length.saturating_sub(window);
@@ -336,7 +371,7 @@ fn tail(file: &mut File, length: u64) -> io::Result<(Option<u64>, bool)> {
                 .as_u64()
         });
         if last.is_some() || start == 0 || window >= TAIL_MAX {
-            return Ok((last, unfinished));
+            return Ok((last, unfinished, start == 0));
         }
         window *= 16;
     }

@@ -1,7 +1,10 @@
 //! The one writer of an events file, through its public interface.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use cevt::{
     Event, EventLog, EventsFile, EventsFileError, Severity, Source, Subject, Timestamp, host_name,
@@ -126,6 +129,19 @@ fn events_file_finds_the_last_number_behind_a_long_line() {
         .expect("a long event");
     fs::remove_file(dir.join("net.jsonl.seq")).expect("lose");
     assert_eq!(number(&events), 2);
+
+    // beyond what is searched, nothing says where the numbers were
+    events
+        .append(
+            Timestamp::from_secs(1),
+            "net.link",
+            Subject::host(),
+            Severity::Info,
+            json!({"line": "x".repeat(17 << 20)}),
+        )
+        .expect("a very long event");
+    fs::remove_file(dir.join("net.jsonl.seq")).expect("lose");
+    assert!(matches!(link(&events), Err(EventsFileError::Seed(_))));
 }
 
 #[test]
@@ -319,4 +335,144 @@ fn events_file_refuses_what_the_schema_would() {
         ));
     }
     assert!(!path.exists(), "a refused event makes no file");
+}
+
+/// The numbers of the events in `path` and in every file it was moved to.
+fn numbers_of_all(path: &Path) -> Vec<u64> {
+    let name = path.file_name().expect("a name").to_str().expect("UTF-8");
+    let mut numbers = Vec::new();
+    for entry in fs::read_dir(path.parent().expect("a directory")).expect("list") {
+        let entry = entry.expect("an entry").path();
+        let found = entry.file_name().expect("a name").to_str().expect("UTF-8");
+        let moved = found
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|rest| rest.parse::<u32>().is_ok());
+        if found == name || moved {
+            numbers.extend(lines(&entry).iter().map(|line| {
+                serde_json::from_str::<Event>(line)
+                    .expect("a whole line")
+                    .seq
+            }));
+        }
+    }
+    numbers.sort_unstable();
+    numbers
+}
+
+#[cfg(unix)]
+#[test]
+fn events_file_writers_share_no_number_while_the_file_is_rotated() {
+    let dir = scratch("rotating");
+    let path = dir.join("net.jsonl");
+    let done = AtomicBool::new(false);
+    let results = thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut moved = 0;
+            while !done.load(Ordering::Relaxed) {
+                if fs::rename(&path, dir.join(format!("net.jsonl.{moved}"))).is_ok() {
+                    moved += 1;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let writers: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    let events = writer(&path);
+                    for _ in 0..100 {
+                        number(&events);
+                    }
+                })
+            })
+            .collect();
+        let results: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
+        done.store(true, Ordering::Relaxed);
+        results
+    });
+    assert!(results.iter().all(Result::is_ok), "an append failed");
+    assert_eq!(numbers_of_all(&path), (1..=600).collect::<Vec<_>>());
+}
+
+/// Whoever waits for its turn opens the events file only when it has it: the
+/// event lands in the file that is there then.
+#[cfg(unix)]
+#[test]
+fn events_file_is_opened_only_when_its_turn_has_come() {
+    let dir = scratch("turn");
+    let path = dir.join("net.jsonl");
+    let events = writer(&path);
+    assert_eq!(number(&events), 1);
+    let turn = fs::File::options()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(dir.join("net.jsonl.lock"))
+        .expect("the lock file");
+    turn.lock().expect("take the turn");
+
+    let (early, seq) = thread::scope(|scope| {
+        let waiting = scope.spawn(|| number(&events));
+        thread::sleep(Duration::from_millis(100));
+        let early = waiting.is_finished();
+        fs::remove_file(&path).expect("remove while it waits");
+        turn.unlock().expect("give up the turn");
+        (early, waiting.join().expect("appended"))
+    });
+
+    assert!(!early, "the append did not wait for its turn");
+    assert_eq!(seq, 2);
+    assert_eq!(numbers_of_all(&path), [2]);
+}
+
+/// A reader that sees an event finds its number already taken in `.seq`, so a
+/// writer that stops at any point cannot leave the number to be given again.
+#[test]
+fn events_file_takes_a_number_before_its_event_can_be_seen() {
+    let path = scratch("taken").join("net.jsonl");
+    let events = writer(&path);
+    number(&events);
+    let late = thread::scope(|scope| {
+        let writing = scope.spawn(|| {
+            for _ in 0..2000 {
+                number(&events);
+            }
+        });
+        let mut late = None;
+        while late.is_none() && !writing.is_finished() {
+            let text = fs::read_to_string(&path).expect("the events file");
+            let whole = &text[..text.rfind('\n').expect("a line")];
+            let last = whole.rsplit('\n').next().expect("a line");
+            let last = serde_json::from_str::<Event>(last).expect("an event").seq;
+            let said: u64 = seed(&path).parse().expect("a number");
+            if said <= last {
+                late = Some((last, said));
+            }
+        }
+        late
+    });
+    assert_eq!(late, None, "an event was there before its number was taken");
+}
+
+#[test]
+fn events_file_writes_nothing_it_could_not_read_back() {
+    let path = scratch("unreadable").join("net.jsonl");
+    let events = writer(&path);
+    let mut deep = json!(0);
+    for _ in 0..200 {
+        deep = json!([deep]);
+    }
+    // microseconds taken for milliseconds, and a payload nested too deeply
+    for (at, data) in [
+        (Timestamp::from_millis(1_700_000_000_000_000), Value::Null),
+        (Timestamp::from_secs(1), deep),
+    ] {
+        let refused = events.append(at, "net.link", Subject::host(), Severity::Info, data);
+        assert!(
+            matches!(refused, Err(EventsFileError::Unreadable(_))),
+            "{refused:?}"
+        );
+    }
+    assert!(!path.exists(), "a refused event makes no file");
+    assert_eq!(number(&events), 1);
 }
