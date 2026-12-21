@@ -61,7 +61,9 @@ pub struct CatalogueEntry {
     #[serde(default)]
     pub severity: Option<Severity>,
     /// The payload fields, as far as known; empty means not recorded, not
-    /// "payload is empty".
+    /// "payload is empty". An emitter need not send all of them in every
+    /// event, and may send no other (see
+    /// [`Catalogue::check_emitted_fields`]).
     #[serde(default)]
     pub payload_fields: Vec<PayloadField>,
     /// Whether the kind exists in code or is only planned.
@@ -212,6 +214,15 @@ pub enum CatalogueError {
     },
     /// An emitted kind with no entry.
     Uncatalogued(Vec<String>),
+    /// Payload fields that the kind's entry does not name.
+    UncataloguedFields {
+        /// The emitted kind.
+        kind: String,
+        /// The fields nobody declared, sorted.
+        fields: Vec<String>,
+    },
+    /// A payload that is neither an object nor null, so has no fields.
+    PayloadNotAnObject(String),
     /// A kind check asked about that is not a valid kind at all.
     BadQuery(String),
 }
@@ -230,6 +241,14 @@ impl fmt::Display for CatalogueError {
                     "emitted kinds missing from the catalogue: {}",
                     kinds.join(", ")
                 )
+            }
+            Self::UncataloguedFields { kind, fields } => write!(
+                f,
+                "payload fields of {kind:?} missing from the catalogue: {}",
+                fields.join(", ")
+            ),
+            Self::PayloadNotAnObject(kind) => {
+                write!(f, "the payload of {kind:?} is not an object")
             }
             Self::BadQuery(kind) => write!(f, "invalid kind {kind:?}"),
         }
@@ -279,6 +298,8 @@ impl Catalogue {
         ] {
             entries.push(CatalogueEntry::new(kind, "cwld", chan));
         }
+        // paused and undefined come from the driver alone
+        entries[3].emitter = "clnx".to_owned();
         entries[7].emitter = "clnx".to_owned();
         // plan and CI job kinds (cwld)
         for kind in [
@@ -435,6 +456,48 @@ impl Catalogue {
         }
     }
 
+    /// The check an emitter runs over the payload of each event it emits:
+    /// the kind must have an entry and the entry must name every field of
+    /// `data`. A `null` payload has no fields, and an entry that names none
+    /// allows none. Not every named field has to be sent.
+    ///
+    /// ```
+    /// use cevt::Catalogue;
+    /// use serde_json::json;
+    ///
+    /// let catalogue = Catalogue::machines().expect("the machines catalogue");
+    /// let data = json!({"instance": "example-vm", "snapshot": "clean"});
+    /// assert!(catalogue.check_emitted_fields("disk.reset", &data).is_ok());
+    /// let data = json!({"instance": "example-vm", "took_ms": 12});
+    /// assert!(catalogue.check_emitted_fields("disk.reset", &data).is_err());
+    /// ```
+    pub fn check_emitted_fields(&self, kind: &str, data: &Value) -> Result<(), CatalogueError> {
+        self.check_emitted([kind])?;
+        let sent = match data {
+            Value::Null => return Ok(()),
+            Value::Object(sent) => sent,
+            _ => return Err(CatalogueError::PayloadNotAnObject(kind.to_owned())),
+        };
+        let named: BTreeSet<&str> = self
+            .get(kind)
+            .into_iter()
+            .flat_map(|entry| &entry.payload_fields)
+            .map(|field| field.name.as_str())
+            .collect();
+        let fields: BTreeSet<&String> = sent
+            .keys()
+            .filter(|name| !named.contains(name.as_str()))
+            .collect();
+        if fields.is_empty() {
+            Ok(())
+        } else {
+            Err(CatalogueError::UncataloguedFields {
+                kind: kind.to_owned(),
+                fields: fields.into_iter().cloned().collect(),
+            })
+        }
+    }
+
     /// The entries whose emitter is `source`, in catalogue order.
     #[must_use]
     pub fn by_emitter(&self, source: &str) -> Vec<&CatalogueEntry> {
@@ -557,6 +620,8 @@ fn example_subject(entry: &CatalogueEntry) -> Subject {
         Some("chqn") => Subject::with_id("net", "example-unit"),
         Some("cid") => Subject::with_id("ref", "main"),
         Some("chqq") => Subject::with_id("head", "0000000000000000000000000000000000000000"),
+        Some("chqb") => Subject::with_id("backup", "example-db"),
+        Some("chqr") => Subject::with_id("drill", "openbao"),
         _ if entry.kind.starts_with("gpu.") => Subject::tenant("gpu-tenant-0"),
         _ if entry.kind.starts_with("holder.") || entry.kind.starts_with("admission.") => {
             Subject::holder("gpu-holder-0")

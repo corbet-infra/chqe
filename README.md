@@ -50,16 +50,18 @@ number in memory, for events that go over a socket or a stream.
   to use explicitly. For rolling migrations, `Event::from_json_dual` (and `Event::from_value_dual`) reads either
   CloudEvents 1.0 or legacy JSON, and `cevt::legacy::dual` provides matching serde field adapters.
 - The **catalogue as data**: `Catalogue`/`CatalogueEntry` (kind, emitter, consumers, carrier, severity, payload
-  fields, exists/planned, plus optional `confirmed_by`, `ownership`, `sensitivity`, `ordering_scope` and `examples`),
-  with whole-catalogue validation, lookup, and a check an emitter runs over every kind it emits — a kind nobody
-  declared fails its test instead of travelling unlisted. The version-controlled machines' catalogue lives in
-  `catalogue/machines.json` (embedded as `MACHINES_JSON` and parsed by `Catalogue::machines()`), covering all 50
-  machine kinds (44 existing, 6 planned) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
+  fields, exists/planned, plus optional `confirmed_by`, `ownership`, `sensitivity`, `ordering_scope` and
+  `examples`), with whole-catalogue validation, lookup, and two checks an emitter runs in its tests:
+  `check_emitted(kinds)` over every kind it emits and `check_emitted_fields(kind, data)` over every payload — a kind
+  nobody declared, or a field its entry does not name, fails the test instead of travelling unlisted. The
+  version-controlled machines' catalogue lives in `catalogue/machines.json` (embedded as `MACHINES_JSON` and parsed
+  by `Catalogue::machines()`), covering all 54 machine kinds (44 existing, 10 planned: the watchdog's, the landing
+  queue's, backups and restore drills) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
   as the minimal seed for backward compatibility. Optional metadata fields are omitted (not `null`) when absent, so
   older catalogue JSON reads and writes byte-identically. `Catalogue::to_markdown()` renders any catalogue into a
   deterministic GitHub-Flavored Markdown table. `catalogue/MACHINES.md` and
-  `tests/golden/machines.cloudevents.jsonl` are generated from `catalogue/machines.json` and checked byte-for-byte by
-  `cargo test`.
+  `tests/golden/machines.cloudevents.jsonl` are generated from `catalogue/machines.json` and checked byte-for-byte
+  by `cargo test`.
 - The **retry rule**: a sender knows the state it announced and retries, bounded and with a growing pause, until the
   receiver reports that state; the receiver converges on the newest pointer, never on the payload.
   `RetryPolicy::relay()` carries the landed numbers (first wait 2 s, doubling to 64 s, 300 s bound) and
