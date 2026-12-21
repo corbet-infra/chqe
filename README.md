@@ -10,7 +10,7 @@ is one, at the repository root.
 
 | Package | Kind | What | Where | Consumer |
 |---|---|---|---|---|
-| `cevt` | Rust crate: library, no binaries | The one event envelope in the CloudEvents 1.0 JSON format, a lossless conversion to and from the envelope's earlier wire shape, the catalogue of the machines' events as data, and the retry rule as a pure policy. No I/O, no clock reads, no threads | `.` (`src/`, `tests/`) | the machine tools that emit or follow events today in `cdrv`'s envelope (the conductor, the workload runtime, the storage component and the Linux driver), and later the `cid` and `cot` families, each as a git dependency |
+| `cevt` | Rust crate: library, no binaries | The one event envelope in the CloudEvents 1.0 JSON format, a lossless conversion to and from the envelope's earlier wire shape, the catalogue of the machines' events as data, the one writer of an events file, and the retry rule as a pure policy. Its only I/O is that writer; no clock reads, no threads | `.` (`src/`, `tests/`) | the machine tools that emit or follow events today in `cdrv`'s envelope (the conductor, the workload runtime, the storage component and the Linux driver), and later the `cid` and `cot` families, each as a git dependency |
 
 ## `cevt`
 
@@ -18,15 +18,17 @@ One event value crosses every boundary — from an emitter in a machine tool, ov
 follows it. `cevt` defines that value once.
 
 **Input.** Values handed in by an emitter in-process: host, source, dotted kind, subject, severity, payload, an
-optional trace; catalogue entries as JSON data; elapsed time and attempt counts for the retry decision.
+optional trace; the path of an events file; catalogue entries as JSON data; elapsed time and attempt counts for the
+retry decision.
 
 **Output.** One event value whose serde form is a CloudEvents 1.0 JSON event; a conversion to and from the earlier
-wire shape; catalogue validation and lookup; a bounded retry schedule. Sending, storing and timing belong to the
-caller; the reported state of the receiver is the truth the sender retries against.
+wire shape; one line per event in an events file, with the next number beside it; catalogue validation and lookup; a
+bounded retry schedule. Sending, timing and rotating belong to the caller; the reported state of the receiver is the
+truth the sender retries against.
 
-**Where it runs.** Inside every emitter and consumer process that takes `cevt` as a dependency. **State.** None of
-its own. An `EventLog` holds the host, the source and the next sequence number, seedable from persisted state so the
-per-host sequence survives a restart — as the envelope did before, in `cdrv`.
+**Where it runs.** Inside every emitter and consumer process that takes `cevt` as a dependency. **State.** Only what
+the events file writer keeps: the file and its `.seq`. An `EventLog` holds the host, the source and the next sequence
+number in memory, for events that go over a socket or a stream.
 
 ### What it carries
 
@@ -91,6 +93,39 @@ between our own pieces):
 ```toml
 cevt = { git = "https://git.corbet.ch/corbet-infra/chqe.git", branch = "main" }
 ```
+
+### The events file
+
+An emitter that records its events uses the one writer, so that all of them number alike:
+
+```rust
+use cevt::{EventsFile, Severity, Subject, host_name};
+
+let events = EventsFile::new(path, &host_name(configured)?, "netevents")?;
+if let Err(error) = events.append(at, "net.link", Subject::with_id("net", unit), Severity::Info, data) {
+    eprintln!("event not recorded: {error}"); // reported, never fatal
+}
+```
+
+| Item | What it does |
+|---|---|
+| `host_name(configured)` | the configured name, else the Linux kernel's; `localhost` and no name are errors |
+| `EventsFile::new(path, host, source)` | the writer; touches nothing |
+| `events.append(at, kind, subject, severity, data)` | appends one event and returns it with its number and id |
+| `events.append_event(event)` | the same for an event built with an `EventLog`; host, number and id become the file's |
+| `events.path()` | the events file |
+| `EventsFileError` | why nothing was appended: host, source, kind, subject, sequence file, file system |
+
+What holds, in `<FILE>` (one CloudEvents 1.0 JSON event per line) and `<FILE>.seq` (the next number as decimal text):
+
+- The next number is the larger of what `.seq` says and one past the last event in the file, else 1. It survives a
+  restart, a lost or outdated `.seq` and a rotation that keeps `.seq`.
+- An `Err` means nothing was appended and no number was used.
+- Appends lock the file, so two processes writing one file never take the same number. Consumers tell events apart
+  by source and id: a deployment gives each source on a host one events file.
+- The file is only appended to and is opened anew for each event, so rotating it needs no signal. A line left
+  unfinished by a crash stays on its own line.
+- Nothing is made before the first event.
 
 ### Schemas
 

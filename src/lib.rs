@@ -19,10 +19,11 @@
 //!   the state is the truth, and a sender retries with a growing pause,
 //!   bounded, until the receiver reports the state it announced.
 //!
-//! `cevt` does no I/O, reads no clock and starts no threads. An emitter owns
-//! its clock, its sending and its persisted sequence seed; a receiver owns
-//! the reported state. The library only carries values and decides pure
-//! questions over them.
+//! `cevt` reads no clock and starts no threads. Its only I/O is the one
+//! writer of an events file ([`events_file`]), which keeps the sequence
+//! number beside the file. An emitter owns its clock and its sending; a
+//! receiver owns the reported state. The rest of the library only carries
+//! values and decides pure questions over them.
 //!
 //! ```
 //! use cevt::{EventLog, RetryPolicy, Severity, Source, Subject, Timestamp};
@@ -48,6 +49,7 @@
 
 pub mod catalogue;
 pub mod event;
+pub mod events_file;
 pub mod legacy;
 pub mod retry;
 
@@ -58,6 +60,7 @@ pub use event::{
     Event, EventId, EventLog, InvalidKind, InvalidSeverity, InvalidSource, InvalidSubject,
     Severity, Source, Subject, Timestamp, TimestampError, TraceId, is_valid_kind,
 };
+pub use events_file::{EventsFile, EventsFileError, host_name};
 pub use legacy::{ConversionError, LegacyEvent, LegacySource, LegacySubject};
 pub use retry::{
     CheckState, Decision, Exhausted, RetryClock, RetryError, RetryPolicy, RunOutcome,
