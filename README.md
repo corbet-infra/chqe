@@ -140,8 +140,8 @@ one accepted and one refused file in `examples/`; `tests/schemas.rs` holds the c
 | `machine-event-legacy` | the earlier wire shape `cevt` still reads and can still write |
 | `event-catalogue` | `catalogue/machines.json`, and any catalogue of the same shape |
 
-One value falls outside: a legacy event whose subject has an empty id (`{"dataset":""}`) is carried as
-`dataset/`, so that nothing is lost, and the `machine-event` schema refuses that subject.
+A subject with an empty id (`{"dataset":""}`) is a value of the legacy shape only. `cevt` reads it and writes it
+back unchanged; converted, it reads `dataset/`, which the `machine-event` schema and the events file writer refuse.
 
 ## Checks and releases
 

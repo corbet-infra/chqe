@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "One event in the wire shape before cevt",
-  "description": "Read by Event::from_json_dual; written while a producer still runs with the legacy wire. Closed source list.",
+  "description": "Read by Event::from_json_dual; written while a producer still runs with the legacy wire. Closed source list. Only this shape may carry a subject with an empty id.",
   "type": "object",
   "properties": {
     "id": {
@@ -78,6 +78,7 @@
     "kind",
     "subject",
     "severity",
-    "seq"
+    "seq",
+    "data"
   ]
 }
