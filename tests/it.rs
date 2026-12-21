@@ -1167,11 +1167,10 @@ fn machines_catalogue_carries_the_new_emitters_kinds() {
         .check_emitted(fra_train)
         .expect("fra-train kinds are catalogued");
 
-    for entry in machines
-        .by_emitter("netevents")
-        .into_iter()
-        .chain(machines.by_emitter("fra-train"))
-    {
+    for entry in machines.by_emitter("netevents") {
+        assert_eq!(entry.state, EntryState::Exists, "{}", entry.kind);
+    }
+    for entry in machines.by_emitter("fra-train") {
         assert_eq!(entry.state, EntryState::Exists, "{}", entry.kind);
     }
     for entry in machines.by_emitter("cidq") {

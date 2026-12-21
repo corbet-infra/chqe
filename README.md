@@ -108,7 +108,8 @@ cargo clippy --all-targets -- -D warnings
 `cevt` is a library and has no release: nothing is built or published when
 it changes.
 
-The `.forgejo/workflows/ci.yml` workflow is rendered from `.ci/ccid.toml` by `ccid render`; do not edit the generated file by hand.
+The generated `.forgejo/workflows/` files are not in this repository yet:
+`ccid render` must run first (the dispatcher does it after review).
 
 ## Licences
 
