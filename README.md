@@ -121,10 +121,12 @@ let lost = events.finish(); // at most 6 s; None when all are in the file
 | `EVENTS_LOST` | the payload field, `events_lost`, in which the next event tells how many were lost |
 
 - Nothing here stops, delays or crashes the work, and an event keeps the time it was given.
-- The host name is looked for anew for each event. While there is none, events wait, at most 256 of them.
-- A lost event is counted: the next one that gets through carries `events_lost`. Until then the number stands in
-  `<FILE>.lost`; where not even that can be written, it lasts as long as the recorder. What a killed process had not
-  written yet is not counted.
+- The host name is looked for anew whenever events are written. While there is none, events wait, at most 256 of them,
+  and the recorder looks again every second.
+- A lost event is counted: the next one that gets through carries `events_lost`. Until then the recorder holds the number
+  and, within a second or so, puts it into `<FILE>.lost`, which is changed only under a lock on itself; where that cannot
+  be done, the number lasts as long as the recorder. What a killed process had not written or put there is not counted.
+- The end is what writes the last events: `std::process::exit` and a signal skip the drop, so call `finish` before them.
 - The first loss is said on standard error, the next only after an event got through in between. A standard error
   that cannot be written is ignored.
 - An event waits 5 s for the lock; once it was not had, those after it only try. The end waits at most 6 s.

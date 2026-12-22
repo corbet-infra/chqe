@@ -358,7 +358,7 @@ pub(crate) fn resolve(path: &Path) -> PathBuf {
 
 /// Whether the lock was had within `limit`. No call waits for a lock with a
 /// limit, so it is tried again, in steps that grow to 10 ms.
-fn lock_within(file: &File, limit: Duration) -> io::Result<bool> {
+pub(crate) fn lock_within(file: &File, limit: Duration) -> io::Result<bool> {
     let started = Instant::now();
     let mut step = Duration::from_micros(100);
     loop {

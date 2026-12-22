@@ -32,34 +32,39 @@
 //!   never fail, never panic and never wait for the file.
 //! - **Events keep their time** and are written in the order handed over, as
 //!   [`EventsFile`] writes them.
-//! - **The host name is looked for anew** for each event. While there is none,
-//!   the events wait, at most 256 of them, and are written when it is there.
+//! - **The host name is looked for anew** whenever events are written. While
+//!   there is none, the events wait, at most 256 of them; the recorder looks
+//!   again every second and writes them when it is there.
 //! - **A lost event is counted.** The next event that gets through carries the
 //!   number in its payload as [`events_lost`](EVENTS_LOST). Until then the
-//!   number stands in `<FILE>.lost`, where a later run finds it; where not
-//!   even that file can be written, it lasts as long as the recorder.
+//!   recorder holds the number and, within a second or so, puts it into
+//!   `<FILE>.lost`, where a later run finds it. That file is changed only
+//!   under a lock on itself, so writers that share an events file keep one
+//!   count; it stays, empty, once the number is told.
 //! - **The first loss is said on standard error**, and the next one only after
-//!   an event got through in between. A standard error that cannot be written
-//!   is ignored.
-//! - **The end waits at most 6 s** for what is not written yet: dropping the
-//!   recorder, or [`finish`](Recorder::finish). An event waits 5 s for the
-//!   lock; once the lock was not had, those after it only try.
+//!   an event got through in between. The caller's thread never writes there,
+//!   and nothing waits more than 1 s for a standard error nobody reads.
+//! - **The end waits at most 6 s** for what is not written yet, and 1 s to say
+//!   what was lost: dropping the recorder, or [`finish`](Recorder::finish).
+//!   `std::process::exit` and a signal skip the drop, so call `finish` first.
+//!   An event waits 5 s for the lock; once the lock was not had, those after
+//!   it only try.
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::event::{Event, EventId, Severity, Source, Subject, Timestamp};
-use crate::events_file::{EventsFile, EventsFileError, beside, host_name, resolve};
+use crate::events_file::{EventsFile, EventsFileError, beside, host_name, lock_within, resolve};
 
 /// The payload field in which an event says how many events before it were
 /// not written.
@@ -68,12 +73,29 @@ pub const EVENTS_LOST: &str = "events_lost";
 /// How many events may wait, for the disk or for a host name.
 const WAITING: usize = 256;
 
-/// How long an event waits for the lock of the events file; one synced line
-/// takes far less.
-const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// How long a message waits for standard error to take it.
+const SAY_WAIT: Duration = Duration::from_secs(1);
 
-/// How long the end waits for the writer: one wait for the lock, and the rest.
-const END_WAIT: Duration = Duration::from_secs(6);
+/// The times a recorder waits. Only the tests use others.
+#[derive(Debug, Clone, Copy)]
+struct Waits {
+    /// For the lock of the events file; one synced line takes far less.
+    lock: Duration,
+    /// For the lock of `<FILE>.lost`, held to read and write one number.
+    owed: Duration,
+    /// Before looking again for a host name, and before a count of lost events
+    /// goes into `<FILE>.lost`.
+    pause: Duration,
+    /// Of the end for the writer: one wait for the lock, and the rest.
+    end: Duration,
+}
+
+const WAITS: Waits = Waits {
+    lock: Duration::from_secs(5),
+    owed: Duration::from_secs(1),
+    pause: Duration::from_secs(1),
+    end: Duration::from_secs(6),
+};
 
 /// What a recorder did not get into the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +121,7 @@ pub struct Recorder {
     ended: Mutex<Receiver<()>>,
     state: Arc<State>,
     open: bool,
+    end_wait: Duration,
 }
 
 /// What the caller and the writing thread share.
@@ -109,11 +132,18 @@ struct State {
     written: AtomicU64,
     /// Lost and not yet told: neither in an event nor in `<FILE>.lost`.
     lost: AtomicU64,
+    /// The caller could not hand an event over; the writer says so.
+    behind: AtomicBool,
     /// Why the latest event that was not written was not.
     why: Mutex<String>,
     /// Set by a loss until an event gets through: said once while set.
     failing: AtomicBool,
+    /// A message is on its way to standard error.
+    saying: Arc<AtomicBool>,
 }
+
+/// Why the caller could not hand an event over.
+const BEHIND: &str = "the events file does not keep up";
 
 impl State {
     fn why(&self) -> String {
@@ -137,9 +167,28 @@ impl State {
         }
     }
 
-    /// Not `eprintln!`, which panics when standard error cannot be written.
+    /// Not `eprintln!`, which panics when standard error cannot be written. A
+    /// standard error that nobody reads holds a write for good, so a thread of
+    /// its own writes and is waited for only briefly; while one is still held,
+    /// nothing further is said.
     fn say(&self, what: fmt::Arguments<'_>) {
-        let _ = writeln!(std::io::stderr(), "{}: {what}", self.source);
+        if self.saying.swap(true, SeqCst) {
+            return;
+        }
+        let line = format!("{}: {what}\n", self.source);
+        let saying = Arc::clone(&self.saying);
+        let (done, said) = channel();
+        let started = thread::Builder::new().spawn(move || {
+            let _ = io::stderr().write_all(line.as_bytes());
+            saying.store(false, SeqCst);
+            let _ = done.send(());
+        });
+        match started {
+            Ok(_) => {
+                let _ = said.recv_timeout(SAY_WAIT);
+            }
+            Err(_) => self.saying.store(false, SeqCst),
+        }
     }
 }
 
@@ -149,7 +198,7 @@ impl Recorder {
     /// [`host_name`]).
     pub fn new(path: impl Into<PathBuf>, host: Option<&str>, source: impl Into<Source>) -> Self {
         let host = host.map(str::to_owned);
-        Self::start(path.into(), source.into(), move || {
+        Self::start(path.into(), source.into(), WAITS, move || {
             host_name(host.as_deref())
         })
     }
@@ -157,6 +206,7 @@ impl Recorder {
     fn start(
         path: PathBuf,
         source: Source,
+        waits: Waits,
         mut name: impl FnMut() -> Result<String, EventsFileError> + Send + 'static,
     ) -> Self {
         let state = Arc::new(State {
@@ -164,8 +214,10 @@ impl Recorder {
             handed: AtomicU64::new(0),
             written: AtomicU64::new(0),
             lost: AtomicU64::new(0),
+            behind: AtomicBool::new(false),
             why: Mutex::new(String::new()),
             failing: AtomicBool::new(false),
+            saying: Arc::new(AtomicBool::new(false)),
         });
         if let Err(error) = name() {
             state.set_why(error.to_string());
@@ -178,6 +230,7 @@ impl Recorder {
             state: Arc::clone(&state),
             waiting: VecDeque::new(),
             busy: false,
+            waits,
         };
         let started = thread::Builder::new()
             .name("events".to_owned())
@@ -197,6 +250,7 @@ impl Recorder {
             ended: Mutex::new(ended),
             state,
             open: true,
+            end_wait: waits.end,
         }
     }
 
@@ -205,7 +259,9 @@ impl Recorder {
     /// later that the last event did not get through.
     #[must_use]
     pub fn trouble(&self) -> Option<String> {
-        let known = self.state.failing.load(SeqCst) || self.state.handed.load(SeqCst) == 0;
+        let known = self.state.failing.load(SeqCst)
+            || self.state.behind.load(SeqCst)
+            || self.state.handed.load(SeqCst) == 0;
         known
             .then(|| self.state.why())
             .filter(|why| !why.is_empty())
@@ -238,18 +294,22 @@ impl Recorder {
     /// [`EventsFile::append_event`] takes it. Returns at once.
     pub fn record_event(&self, event: Event) {
         self.state.handed.fetch_add(1, SeqCst);
-        let why = match &self.queue {
+        match &self.queue {
             Some(queue) if queue.try_send(event).is_ok() => return,
-            Some(_) => "the events file does not keep up".to_owned(),
-            None => self.state.why(),
-        };
+            Some(_) => self.state.set_why(BEHIND.to_owned()),
+            // no thread: `why` says so since the start
+            None => {}
+        }
+        // Only counted here: this is the caller's thread.
         self.state.lost.fetch_add(1, SeqCst);
-        self.state.fail(why);
+        self.state.behind.store(true, SeqCst);
     }
 
     /// Wait, at most 6 s, for the events handed over, and say what did not get
     /// into the file. A recorder that is only dropped waits the same and says
     /// it on standard error.
+    ///
+    /// Call this before `std::process::exit`, which drops nothing.
     #[must_use]
     pub fn finish(mut self) -> Option<Unrecorded> {
         self.end()
@@ -264,7 +324,7 @@ impl Recorder {
             .ended
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(END_WAIT);
+            .recv_timeout(self.end_wait);
         let events = self
             .state
             .handed
@@ -296,17 +356,36 @@ struct Writer<N> {
     waiting: VecDeque<Event>,
     /// The lock was not had the last time.
     busy: bool,
+    waits: Waits,
 }
 
 impl<N: FnMut() -> Result<String, EventsFileError>> Writer<N> {
     fn run(mut self, events: Receiver<Event>) {
-        for event in events {
-            if self.waiting.len() < WAITING {
-                self.waiting.push_back(event);
+        let mut stored = Instant::now();
+        loop {
+            // While something waits, for a host name or to be stored, it is
+            // looked at again after a pause.
+            let next = if self.waiting.is_empty() && self.state.lost.load(SeqCst) == 0 {
+                events.recv().map_err(RecvTimeoutError::from)
             } else {
-                self.state.lost.fetch_add(1, SeqCst);
+                events.recv_timeout(self.waits.pause)
+            };
+            match next {
+                Ok(event) if self.waiting.len() < WAITING => self.waiting.push_back(event),
+                Ok(_) => {
+                    self.state.lost.fetch_add(1, SeqCst);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if self.state.behind.swap(false, SeqCst) {
+                self.state.fail(BEHIND);
             }
             self.write_waiting();
+            if stored.elapsed() >= self.waits.pause {
+                self.owe(self.state.lost.swap(0, SeqCst));
+                stored = Instant::now();
+            }
         }
         // the end: once more, and what is left is lost
         self.write_waiting();
@@ -326,8 +405,12 @@ impl<N: FnMut() -> Result<String, EventsFileError>> Writer<N> {
         };
         while let Some(mut event) = self.waiting.pop_front() {
             // a stopped holder of the lock costs one wait, not one per event
-            let wait = if self.busy { Duration::ZERO } else { LOCK_WAIT };
-            let lost = self.state.lost.swap(0, SeqCst) + claim(&self.path);
+            let wait = if self.busy {
+                Duration::ZERO
+            } else {
+                self.waits.lock
+            };
+            let lost = self.state.lost.swap(0, SeqCst) + claim(&self.path, self.waits.owed);
             let told = tell(&mut event.data, lost);
             match file.clone().with_wait_limit(wait).append_event(event) {
                 Ok(_) => {
@@ -335,48 +418,70 @@ impl<N: FnMut() -> Result<String, EventsFileError>> Writer<N> {
                     self.state.written.fetch_add(1, SeqCst);
                     self.state.failing.store(false, SeqCst);
                     if !told {
-                        self.owe(lost);
+                        self.state.lost.fetch_add(lost, SeqCst);
                     }
                 }
                 Err(error) => {
                     self.busy = matches!(error, EventsFileError::Busy(_));
+                    self.state.lost.fetch_add(lost + 1, SeqCst);
                     self.state.fail(error);
-                    self.owe(lost + 1);
                 }
             }
         }
     }
 
-    /// Keep a number of lost events where the next writer of the file finds it.
+    /// Keep a number of lost events where the next writer of the file finds it;
+    /// where that cannot be done, the recorder keeps it.
     fn owe(&self, lost: u64) {
-        if lost == 0 {
-            return;
-        }
-        let kept = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(beside(&resolve(&self.path), ".lost"))
-            .and_then(|mut file| file.write_all(format!("{lost}\n").as_bytes()));
-        if kept.is_err() {
+        if lost > 0 && add_owed(&self.path, lost, self.waits.owed).is_err() {
             self.state.lost.fetch_add(lost, SeqCst);
         }
     }
 }
 
-/// Take the number `<FILE>.lost` holds, so that no other writer tells it too.
-fn claim(path: &Path) -> u64 {
-    let path = resolve(path);
-    let mine = beside(&path, &format!(".lost.{}", std::process::id()));
-    if fs::rename(beside(&path, ".lost"), &mine).is_err() {
-        return 0;
+/// `<FILE>.lost`, locked. It is never renamed or removed, so a lock on the file
+/// itself holds for every writer.
+fn lock_owed(path: &Path, create: bool, wait: Duration) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false)
+        .open(beside(&resolve(path), ".lost"))?;
+    if !lock_within(&file, wait)? {
+        return Err(io::ErrorKind::WouldBlock.into());
     }
-    let lost = fs::read_to_string(&mine)
-        .unwrap_or_default()
+    Ok(file)
+}
+
+/// The number a `<FILE>.lost` holds.
+fn read_owed(file: &mut File) -> io::Result<u64> {
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text
         .lines()
         .filter_map(|line| line.parse::<u64>().ok())
-        .fold(0, u64::saturating_add);
-    let _ = fs::remove_file(mine);
-    lost
+        .fold(0, u64::saturating_add))
+}
+
+/// Add to the number in `<FILE>.lost`, in place.
+fn add_owed(path: &Path, lost: u64, wait: Duration) -> io::Result<()> {
+    let mut file = lock_owed(path, true, wait)?;
+    let text = format!("{}\n", read_owed(&mut file)?.saturating_add(lost));
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)
+}
+
+/// Take the number `<FILE>.lost` holds, so that no other writer tells it too.
+fn claim(path: &Path, wait: Duration) -> u64 {
+    let Ok(mut file) = lock_owed(path, false, wait) else {
+        return 0;
+    };
+    match read_owed(&mut file) {
+        Ok(lost) if lost > 0 && file.set_len(0).is_ok() => lost,
+        _ => 0,
+    }
 }
 
 /// Put the number of lost events into a payload; `false` when the payload
@@ -396,63 +501,4 @@ fn tell(data: &mut Value, lost: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Instant;
-
-    use super::*;
-
-    #[test]
-    fn events_wait_for_a_host_name_and_keep_their_time() {
-        let dir = std::env::temp_dir().join(format!("cevt-waiting-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("events.jsonl");
-        let named = Arc::new(AtomicBool::new(false));
-        let asked = Arc::clone(&named);
-        let events = Recorder::start(file.clone(), Source::from("tool"), move || {
-            host_name(Some(if asked.load(SeqCst) {
-                "host-a"
-            } else {
-                "localhost"
-            }))
-        });
-        assert!(events.trouble().unwrap().contains("localhost"));
-        let record = |secs| {
-            events.record(
-                Timestamp::from_secs(secs),
-                "net.link",
-                Subject::with_id("net", "example"),
-                Severity::Info,
-                json!({}),
-            );
-        };
-        record(1);
-        record(2);
-        let started = Instant::now();
-        while events.state.why.lock().unwrap().is_empty() || !events.state.failing.load(SeqCst) {
-            assert!(started.elapsed() < Duration::from_secs(60));
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(!file.exists());
-        named.store(true, SeqCst);
-        record(3);
-        assert_eq!(events.finish(), None);
-
-        let written: Vec<Value> = fs::read_to_string(&file)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let times: Vec<&str> = written
-            .iter()
-            .map(|e| e["time"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            times,
-            [1, 2, 3].map(|s| format!("1970-01-01T00:00:0{s}.000Z"))
-        );
-        assert!(written.iter().all(|e| e["host"] == "host-a"));
-        assert!(written.iter().all(|e| e["data"] == json!({})));
-        fs::remove_dir_all(&dir).unwrap();
-    }
-}
+mod tests;
