@@ -19,12 +19,13 @@
 //!   the state is the truth, and a sender retries with a growing pause,
 //!   bounded, until the receiver reports the state it announced.
 //!
-//! `cevt` reads no wall clock and starts no threads. Its only I/O is the one
-//! writer of an events file ([`events_file`]), which keeps the sequence
-//! number beside the file and measures a wait for its lock only where a limit
-//! is set. An emitter owns its clock and its sending; a
-//! receiver owns the reported state. The rest of the library only carries
-//! values and decides pure questions over them.
+//! `cevt` reads no wall clock. Its only I/O is the one writer of an events
+//! file ([`events_file`]), which keeps the sequence number beside the file and
+//! measures a wait for its lock only where a limit is set, and the
+//! [`Recorder`], which runs that writer on a thread of its own so that
+//! recording never holds up or stops the emitter's work. An emitter owns its
+//! clock and its sending; a receiver owns the reported state. The rest of the
+//! library only carries values and decides pure questions over them.
 //!
 //! ```
 //! use cevt::{EventLog, RetryPolicy, Severity, Source, Subject, Timestamp};
@@ -52,6 +53,7 @@ pub mod catalogue;
 pub mod event;
 pub mod events_file;
 pub mod legacy;
+pub mod recorder;
 pub mod retry;
 
 pub use catalogue::{
@@ -63,6 +65,7 @@ pub use event::{
 };
 pub use events_file::{EventsFile, EventsFileError, host_name};
 pub use legacy::{ConversionError, LegacyEvent, LegacySource, LegacySubject};
+pub use recorder::{EVENTS_LOST, Recorder, Unrecorded};
 pub use retry::{
     CheckState, Decision, Exhausted, RetryClock, RetryError, RetryPolicy, RunOutcome,
     run_until_confirmed,

@@ -10,7 +10,7 @@ is one, at the repository root.
 
 | Package | Kind | What | Where | Consumer |
 |---|---|---|---|---|
-| `cevt` | Rust crate: library, no binaries | The one event envelope in the CloudEvents 1.0 JSON format, a lossless conversion to and from the envelope's earlier wire shape, the catalogue of the machines' events as data, the one writer of an events file, and the retry rule as a pure policy. Its only I/O is that writer; no wall clock reads, no threads | `.` (`src/`, `tests/`) | the machine tools that emit or follow events today in `cdrv`'s envelope (the conductor, the workload runtime, the storage component and the Linux driver), and later the `cid` and `cot` families, each as a git dependency |
+| `cevt` | Rust crate: library, no binaries | The one event envelope in the CloudEvents 1.0 JSON format, a lossless conversion to and from the envelope's earlier wire shape, the catalogue of the machines' events as data, the one writer of an events file, a recorder that keeps it out of the emitter's way, and the retry rule as a pure policy. Its only I/O is that writer; no wall clock reads; only the recorder starts a thread | `.` (`src/`, `tests/`) | the machine tools that emit or follow events today in `cdrv`'s envelope (the conductor, the workload runtime, the storage component and the Linux driver), and later the `cid` and `cot` families, each as a git dependency |
 
 ## `cevt`
 
@@ -27,7 +27,7 @@ bounded retry schedule. Sending, timing and rotating belong to the caller; the r
 truth the sender retries against.
 
 **Where it runs.** Inside every emitter and consumer process that takes `cevt` as a dependency. **State.** Only what
-the events file writer keeps: the file, its `.seq`, its `.lock` and, after a writer died mid-line, its `.torn`. An `EventLog` holds the host, the source and the next sequence
+the events file writer keeps: the file, its `.seq`, its `.lock`, after a writer died mid-line its `.torn`, and after a recorder lost events its `.lost`. An `EventLog` holds the host, the source and the next sequence
 number in memory, for events that go over a socket or a stream.
 
 ### What it carries
@@ -98,7 +98,38 @@ cevt = { git = "https://git.corbet.ch/corbet-infra/chqe.git", branch = "main" }
 
 ### The events file
 
-An emitter that records its events uses the one writer, so that all of them number alike:
+An emitter whose work must not depend on its events, which is the rule for every tool, hands them to a
+`Recorder`. It writes them with the one writer, on a thread of its own:
+
+```rust
+use cevt::{Recorder, Severity, Subject};
+
+let events = Recorder::new(path, configured_host, "netevents"); // never fails
+if let Some(why) = events.trouble() {
+    // say it in the program's own words and go on
+}
+events.record(at, "net.link", Subject::with_id("net", unit), Severity::Info, data); // returns at once
+let lost = events.finish(); // at most 6 s; None when all are in the file
+```
+
+| Item | What it does |
+|---|---|
+| `Recorder::new(path, host, source)` | the recorder; `None` as host is the machine's own name |
+| `events.record(at, kind, subject, severity, data)` | hands one event over; `record_event` takes a built one |
+| `events.trouble()` | why an event would not get into the file now, as far as known |
+| `events.finish()` | waits for what was handed over and returns what is not in the file (`Unrecorded`); dropping does the same and says it on standard error |
+| `EVENTS_LOST` | the payload field, `events_lost`, in which the next event tells how many were lost |
+
+- Nothing here stops, delays or crashes the work, and an event keeps the time it was given.
+- The host name is looked for anew for each event. While there is none, events wait, at most 256 of them.
+- A lost event is counted: the next one that gets through carries `events_lost`. Until then the number stands in
+  `<FILE>.lost`; where not even that can be written, it lasts as long as the recorder. What a killed process had not
+  written yet is not counted.
+- The first loss is said on standard error, the next only after an event got through in between. A standard error
+  that cannot be written is ignored.
+- An event waits 5 s for the lock; once it was not had, those after it only try. The end waits at most 6 s.
+
+The writer itself, for a program that needs the line that was written, or an answer at once:
 
 ```rust
 use cevt::{EventsFile, Severity, Subject, host_name};

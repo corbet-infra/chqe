@@ -329,7 +329,7 @@ impl EventsFile {
 /// The file the path leads to, so that every name of one events file meets on
 /// one lock and one sequence file. A file that does not exist yet is followed
 /// through a link that leads nowhere and placed in its resolved directory.
-fn resolve(path: &Path) -> PathBuf {
+pub(crate) fn resolve(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }
@@ -467,7 +467,7 @@ fn check(event: &Event) -> Result<(), EventsFileError> {
 }
 
 /// `<path><suffix>`.
-fn beside(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)

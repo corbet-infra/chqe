@@ -10,6 +10,7 @@
 //! unset — they are filled in as emitters take this crate, not invented
 //! here.
 
+use crate::recorder::EVENTS_LOST;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -502,7 +503,9 @@ impl Catalogue {
     /// The check an emitter runs over the payload of each event it emits:
     /// the kind must have an entry and the entry must name every field of
     /// `data`. A `null` payload has no fields, and an entry that names none
-    /// allows none. Not every named field has to be sent.
+    /// allows none. Not every named field has to be sent. The count of lost
+    /// events ([`EVENTS_LOST`]), which a
+    /// [`Recorder`](crate::Recorder) adds, needs no entry.
     ///
     /// ```
     /// use cevt::Catalogue;
@@ -529,7 +532,7 @@ impl Catalogue {
             .collect();
         let fields: BTreeSet<&String> = sent
             .keys()
-            .filter(|name| !named.contains(name.as_str()))
+            .filter(|name| !named.contains(name.as_str()) && *name != EVENTS_LOST)
             .collect();
         if fields.is_empty() {
             Ok(())
