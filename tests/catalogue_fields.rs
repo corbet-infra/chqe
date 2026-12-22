@@ -124,6 +124,48 @@ const SENT: &[(&str, &[&[&str]])] = &[
         &[&["node", "vm", "attempt", "outcome", "reason"]],
     ),
     ("node.recovered", &[&["node", "vm", "attempt", "outcome"]]),
+    (
+        "credential.rotated",
+        &[&["family", "key_id", "expires_at", "persisted", "resumed"]],
+    ),
+    (
+        "credential.rotation_failed",
+        &[
+            &["family", "stage", "parked", "reason"],
+            &["stage", "parked", "reason"],
+        ],
+    ),
+    (
+        "door.requested",
+        &[&[
+            "agent",
+            "session",
+            "user",
+            "verb",
+            "object",
+            "namespace",
+            "cluster",
+            "machine",
+            "replicas",
+            "to",
+            "in_git",
+            "reason",
+            "seen",
+        ]],
+    ),
+    ("door.acting", &[&["opening", "before", "way_back"]]),
+    (
+        "door.closed",
+        &[&[
+            "opening",
+            "outcome",
+            "detail",
+            "exit",
+            "after",
+            "open_point",
+            "key_revoked",
+        ]],
+    ),
 ];
 
 fn payload(names: &[&str]) -> Value {

@@ -1074,6 +1074,117 @@
       "examples": [
         { "drill": "openbao", "reason": "a mount could not be read back" }
       ]
+    },
+    {
+      "kind": "credential.rotated",
+      "emitter": "cidk",
+      "consumers": [],
+      "carrier": "events file (JSON Lines), written with cevt",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "family", "description": "key family, a or b" },
+        { "name": "key_id", "description": "forge id of the key now due" },
+        { "name": "expires_at", "description": "expiry date of that key" },
+        { "name": "persisted", "description": "whether the new keys reached the secret file" },
+        { "name": "resumed", "description": "whether keys parked by an earlier run were committed" }
+      ],
+      "state": "exists",
+      "ownership": "cidk",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "family": "a", "key_id": "1", "expires_at": "2027-01-01", "persisted": true, "resumed": false }
+      ]
+    },
+    {
+      "kind": "credential.rotation_failed",
+      "emitter": "cidk",
+      "consumers": [],
+      "carrier": "events file (JSON Lines), written with cevt",
+      "severity": "error",
+      "payload_fields": [
+        { "name": "family", "description": "key family, a or b; absent when the failure is about neither" },
+        { "name": "stage", "description": "step of the renewal that failed" },
+        { "name": "parked", "description": "whether new keys wait in the database for the next run" },
+        { "name": "reason", "description": "what failed" }
+      ],
+      "state": "exists",
+      "ownership": "cidk",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "family": "a", "stage": "preflight", "parked": false, "reason": "example preflight failure" }
+      ]
+    },
+    {
+      "kind": "door.requested",
+      "emitter": "infra",
+      "consumers": [],
+      "carrier": "events file (JSON Lines), written with cevt",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "agent", "description": "who opens the door" },
+        { "name": "session", "description": "the session of the one who opens" },
+        { "name": "user", "description": "account the program runs as" },
+        { "name": "verb", "description": "the word asked for, also when the door has no such verb" },
+        { "name": "object", "description": "kind and name of the object asked for" },
+        { "name": "namespace", "description": "namespace of a cluster object, else null" },
+        { "name": "cluster", "description": "the cluster; one of cluster and machine is sent" },
+        { "name": "machine", "description": "the machine; one of cluster and machine is sent" },
+        { "name": "replicas", "description": "replicas of a scale, else null" },
+        { "name": "to", "description": "version of a rollback, else null" },
+        { "name": "in_git", "description": "true for a resume that lets go without writing old values" },
+        { "name": "reason", "description": "why, in one sentence" },
+        { "name": "seen", "description": "the evidence" }
+      ],
+      "state": "planned",
+      "ownership": "chqa",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "agent": "example-agent", "session": "s1", "user": "root", "verb": "scale", "object": "deployment/example", "namespace": "default", "cluster": "example-cluster", "replicas": 2, "to": null, "in_git": false, "reason": "example reason", "seen": "example evidence" }
+      ]
+    },
+    {
+      "kind": "door.acting",
+      "emitter": "infra",
+      "consumers": [],
+      "carrier": "events file (JSON Lines), written with cevt",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "opening", "description": "id of the door.requested event" },
+        { "name": "before", "description": "state of the object as read" },
+        { "name": "way_back", "description": "how to undo the act, in words" }
+      ],
+      "state": "planned",
+      "ownership": "chqa",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "opening": "host-a/1", "before": "replicas 1", "way_back": "scale back to 1" }
+      ]
+    },
+    {
+      "kind": "door.closed",
+      "emitter": "infra",
+      "consumers": [],
+      "carrier": "events file (JSON Lines), written with cevt",
+      "payload_fields": [
+        { "name": "opening", "description": "id of the door.requested event" },
+        { "name": "outcome", "description": "what happened, in words" },
+        { "name": "detail", "description": "more about the outcome" },
+        { "name": "exit", "description": "0 done, 1 refused or failed, 2 wrong usage, 4 done but not verified" },
+        { "name": "after", "description": "state read back, or null" },
+        { "name": "open_point", "description": "whether something is left to do" },
+        { "name": "key_revoked", "description": "whether the key of the opening is revoked" }
+      ],
+      "state": "planned",
+      "ownership": "chqa",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "opening": "host-a/1", "outcome": "done", "detail": "", "exit": 0, "after": "replicas 2", "open_point": false, "key_revoked": true }
+      ]
     }
   ]
 }

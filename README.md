@@ -55,8 +55,8 @@ number in memory, for events that go over a socket or a stream.
   `check_emitted(kinds)` over every kind it emits and `check_emitted_fields(kind, data)` over every payload — a kind
   nobody declared, or a field its entry does not name, fails the test instead of travelling unlisted. The
   version-controlled machines' catalogue lives in `catalogue/machines.json` (embedded as `MACHINES_JSON` and parsed
-  by `Catalogue::machines()`), covering all 54 machine kinds (44 existing, 10 planned: the watchdog's, the landing
-  queue's, backups and restore drills) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
+  by `Catalogue::machines()`), covering all 59 machine kinds (46 existing, 13 planned: the watchdog's, the landing
+  queue's, backups, restore drills and the emergency door) with metadata and synthetic payload examples; `Catalogue::builtin()` remains
   as the minimal seed for backward compatibility. An absent severity or optional metadata field is left out when
   written, never written as `null`; an older `null` still reads. `Catalogue::to_markdown()` renders any catalogue into a
   deterministic GitHub-Flavored Markdown table. `catalogue/MACHINES.md` and

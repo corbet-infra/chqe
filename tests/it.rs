@@ -865,7 +865,7 @@ fn machines_catalogue_parses_validates_and_matches_builtin_kinds_exactly() {
     let builtin = Catalogue::builtin();
     let machine_kinds: BTreeSet<&str> = machines.kinds().collect();
     let builtin_kinds: BTreeSet<&str> = builtin.kinds().collect();
-    assert_eq!(machine_kinds.len(), 54);
+    assert_eq!(machine_kinds.len(), 59);
     assert!(
         builtin_kinds.is_subset(&machine_kinds),
         "every builtin kind must be in machines.json"
@@ -1001,7 +1001,7 @@ fn machines_catalogue_examples_round_trip_through_cloudevents_dual_and_legacy() 
     }
 
     assert_eq!(legacy_checked, 35);
-    assert_eq!(open_checked, 19);
+    assert_eq!(open_checked, 24);
 }
 
 #[test]
@@ -1124,7 +1124,7 @@ fn machines_catalogue_carries_the_new_emitters_kinds() {
     machines
         .validate()
         .expect("catalogue/machines.json validates");
-    assert_eq!(machines.entries.len(), 54);
+    assert_eq!(machines.entries.len(), 59);
 
     let netevents = [
         "net.rule_deleted",
@@ -1237,7 +1237,7 @@ fn generated_machines_markdown_matches_catalogue_exactly() {
         "catalogue/MACHINES.md must be regenerated from catalogue/machines.json"
     );
     assert!(generated.ends_with('\n'));
-    assert_eq!(generated.lines().count(), 58);
+    assert_eq!(generated.lines().count(), 63);
 }
 
 #[test]
@@ -1254,9 +1254,9 @@ fn generated_machines_cloudevents_fixtures_match_catalogue_and_round_trip() {
     assert!(generated.ends_with('\n'));
 
     let lines: Vec<&str> = generated.lines().collect();
-    assert_eq!(lines.len(), 54);
+    assert_eq!(lines.len(), 59);
     let kinds: Vec<&str> = machines.kinds().collect();
-    assert_eq!(kinds.len(), 54);
+    assert_eq!(kinds.len(), 59);
 
     let mut legacy_checked = 0usize;
     let mut open_checked = 0usize;
@@ -1293,7 +1293,7 @@ fn generated_machines_cloudevents_fixtures_match_catalogue_and_round_trip() {
         }
     }
     assert_eq!(legacy_checked, 35);
-    assert_eq!(open_checked, 19);
+    assert_eq!(open_checked, 24);
 }
 
 struct FakeClock {
