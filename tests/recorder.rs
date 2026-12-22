@@ -141,3 +141,47 @@ fn a_standard_error_that_nobody_reads_holds_up_neither_caller_nor_end() {
         "{said}"
     );
 }
+
+/// How the test binary is run as a process that records onto a hanging disk and
+/// then lives on.
+const LIVING: &str = "CEVT_TEST_LIVING_DIR";
+
+/// Not a test of its own: the body of the process of the test below. Without
+/// the variable it does nothing.
+#[cfg(unix)]
+#[test]
+fn living_child() {
+    let Ok(dir) = std::env::var(LIVING) else {
+        return;
+    };
+    let dir = TempDir(dir.into());
+    let events = on_a_hanging_disk(&dir);
+    record(&events, 1000);
+    // the recorder has not ended; only ends a test that has failed
+    std::thread::sleep(std::time::Duration::from_secs(600));
+}
+
+/// A service that never ends must not lose events in silence.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_hangs_is_said_while_the_recorder_lives() {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Command, Stdio};
+
+    let dir = TempDir::new();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["living_child", "--exact", "--nocapture"])
+        .env(LIVING, &dir.0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = BufReader::new(child.stderr.take().unwrap())
+        .lines()
+        .map(Result::unwrap)
+        .find(|line| line.contains("keep up"));
+    let lived = child.try_wait().unwrap().is_none();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(said.is_some() && lived, "{said:?}");
+}

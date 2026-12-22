@@ -42,8 +42,9 @@
 //!   under a lock on itself, so writers that share an events file keep one
 //!   count; it stays, empty, once the number is told.
 //! - **The first loss is said on standard error**, and the next one only after
-//!   an event got through in between. The caller's thread never writes there,
-//!   and nothing waits more than 1 s for a standard error nobody reads.
+//!   an event got through in between. A thread of its own writes there: the
+//!   caller never waits for it, and nothing else waits more than 1 s for a
+//!   standard error nobody reads.
 //! - **The end waits at most 6 s** for what is not written yet, and 1 s to say
 //!   what was lost: dropping the recorder, or [`finish`](Recorder::finish).
 //!   `std::process::exit` and a signal skip the drop, so call `finish` first.
@@ -56,8 +57,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -132,18 +133,17 @@ struct State {
     written: AtomicU64,
     /// Lost and not yet told: neither in an event nor in `<FILE>.lost`.
     lost: AtomicU64,
-    /// The caller could not hand an event over; the writer says so.
-    behind: AtomicBool,
     /// Why the latest event that was not written was not.
     why: Mutex<String>,
     /// Set by a loss until an event gets through: said once while set.
     failing: AtomicBool,
-    /// A message is on its way to standard error.
-    saying: Arc<AtomicBool>,
+    /// To the thread that writes standard error, started with the first
+    /// message; `None` when there is no thread.
+    sayer: OnceLock<Option<SyncSender<Message>>>,
 }
 
-/// Why the caller could not hand an event over.
-const BEHIND: &str = "the events file does not keep up";
+/// One line for standard error, and where to say that it is written.
+type Message = (String, Sender<()>);
 
 impl State {
     fn why(&self) -> String {
@@ -157,37 +157,40 @@ impl State {
         *self.why.lock().unwrap_or_else(PoisonError::into_inner) = why;
     }
 
-    fn fail(&self, why: impl fmt::Display) {
+    /// Note why an event was not written, and say it if it is the first since
+    /// one got through. `wait` is false on the caller's thread.
+    fn fail(&self, why: impl fmt::Display, wait: bool) {
         let why = why.to_string();
         self.set_why(why.clone());
         if !self.failing.swap(true, SeqCst) {
-            self.say(format_args!(
-                "events are not getting into the events file: {why}"
-            ));
+            self.say(
+                format_args!("events are not getting into the events file: {why}"),
+                wait,
+            );
         }
     }
 
     /// Not `eprintln!`, which panics when standard error cannot be written. A
     /// standard error that nobody reads holds a write for good, so a thread of
-    /// its own writes and is waited for only briefly; while one is still held,
-    /// nothing further is said.
-    fn say(&self, what: fmt::Arguments<'_>) {
-        if self.saying.swap(true, SeqCst) {
-            return;
-        }
-        let line = format!("{}: {what}\n", self.source);
-        let saying = Arc::clone(&self.saying);
-        let (done, said) = channel();
-        let started = thread::Builder::new().spawn(move || {
-            let _ = io::stderr().write_all(line.as_bytes());
-            saying.store(false, SeqCst);
-            let _ = done.send(());
+    /// its own writes, and is waited for only briefly or not at all.
+    fn say(&self, what: fmt::Arguments<'_>, wait: bool) {
+        let sayer = self.sayer.get_or_init(|| {
+            let (sayer, messages) = sync_channel::<Message>(8);
+            let write = move || {
+                for (line, written) in messages {
+                    let _ = io::stderr().write_all(line.as_bytes());
+                    let _ = written.send(());
+                }
+            };
+            thread::Builder::new().spawn(write).ok().map(|_| sayer)
         });
-        match started {
-            Ok(_) => {
-                let _ = said.recv_timeout(SAY_WAIT);
-            }
-            Err(_) => self.saying.store(false, SeqCst),
+        let (written, done) = channel();
+        let line = format!("{}: {what}\n", self.source);
+        let sent = sayer
+            .as_ref()
+            .is_some_and(|sayer| sayer.try_send((line, written)).is_ok());
+        if sent && wait {
+            let _ = done.recv_timeout(SAY_WAIT);
         }
     }
 }
@@ -214,10 +217,9 @@ impl Recorder {
             handed: AtomicU64::new(0),
             written: AtomicU64::new(0),
             lost: AtomicU64::new(0),
-            behind: AtomicBool::new(false),
             why: Mutex::new(String::new()),
             failing: AtomicBool::new(false),
-            saying: Arc::new(AtomicBool::new(false)),
+            sayer: OnceLock::new(),
         });
         if let Err(error) = name() {
             state.set_why(error.to_string());
@@ -259,9 +261,7 @@ impl Recorder {
     /// later that the last event did not get through.
     #[must_use]
     pub fn trouble(&self) -> Option<String> {
-        let known = self.state.failing.load(SeqCst)
-            || self.state.behind.load(SeqCst)
-            || self.state.handed.load(SeqCst) == 0;
+        let known = self.state.failing.load(SeqCst) || self.state.handed.load(SeqCst) == 0;
         known
             .then(|| self.state.why())
             .filter(|why| !why.is_empty())
@@ -294,15 +294,14 @@ impl Recorder {
     /// [`EventsFile::append_event`] takes it. Returns at once.
     pub fn record_event(&self, event: Event) {
         self.state.handed.fetch_add(1, SeqCst);
-        match &self.queue {
+        let why = match &self.queue {
             Some(queue) if queue.try_send(event).is_ok() => return,
-            Some(_) => self.state.set_why(BEHIND.to_owned()),
-            // no thread: `why` says so since the start
-            None => {}
-        }
-        // Only counted here: this is the caller's thread.
+            Some(_) => "the events file does not keep up".to_owned(),
+            None => self.state.why(),
+        };
         self.state.lost.fetch_add(1, SeqCst);
-        self.state.behind.store(true, SeqCst);
+        // this is the caller's thread: nothing here waits
+        self.state.fail(why, false);
     }
 
     /// Wait, at most 6 s, for the events handed over, and say what did not get
@@ -342,7 +341,7 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         if let Some(lost) = self.end() {
-            self.state.say(format_args!("{lost}"));
+            self.state.say(format_args!("{lost}"), true);
         }
     }
 }
@@ -378,9 +377,6 @@ impl<N: FnMut() -> Result<String, EventsFileError>> Writer<N> {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if self.state.behind.swap(false, SeqCst) {
-                self.state.fail(BEHIND);
-            }
             self.write_waiting();
             if stored.elapsed() >= self.waits.pause {
                 self.owe(self.state.lost.swap(0, SeqCst));
@@ -401,7 +397,7 @@ impl<N: FnMut() -> Result<String, EventsFileError>> Writer<N> {
             .and_then(|host| EventsFile::new(&self.path, &host, self.state.source.clone()));
         let file = match file {
             Ok(file) => file,
-            Err(error) => return self.state.fail(error),
+            Err(error) => return self.state.fail(error, true),
         };
         while let Some(mut event) = self.waiting.pop_front() {
             // a stopped holder of the lock costs one wait, not one per event
@@ -424,7 +420,7 @@ impl<N: FnMut() -> Result<String, EventsFileError>> Writer<N> {
                 Err(error) => {
                     self.busy = matches!(error, EventsFileError::Busy(_));
                     self.state.lost.fetch_add(lost + 1, SeqCst);
-                    self.state.fail(error);
+                    self.state.fail(error, true);
                 }
             }
         }
