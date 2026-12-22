@@ -300,7 +300,7 @@ impl Catalogue {
     /// The catalogue seeded from the events cut's envelope kinds: the
     /// kinds the four current emitters emit (instance lifecycle and drift,
     /// plan, job, admission/holder, GPU tenants, storage), plus the
-    /// watchdog's planned kinds. Consumers, severities and payload fields
+    /// watchdog's kinds. Consumers, severities and payload fields
     /// are stated only where the cut records them; UNKNOWN stays empty.
     #[must_use]
     pub fn builtin() -> Self {
@@ -383,16 +383,13 @@ impl Catalogue {
                 "one JSON line per event on standard error",
             ));
         }
-        // the watchdog's planned kinds (letter h; the heartbeat exists, the kinds do not)
+        // the watchdog's kinds (letter h)
         for kind in ["node.silent", "node.power_cycle", "node.recovered"] {
-            entries.push(
-                CatalogueEntry::new(
-                    kind,
-                    "cnwd",
-                    "planned: carrier to be declared by the emitter",
-                )
-                .planned(),
-            );
+            entries.push(CatalogueEntry::new(
+                kind,
+                "cnwd",
+                "events file (JSON Lines), written with cevt",
+            ));
         }
         Self { entries }
     }

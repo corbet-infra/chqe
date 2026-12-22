@@ -7,8 +7,7 @@ use cevt::{Catalogue, CatalogueEntry, CatalogueError, EntryState, Severity};
 use serde_json::{Map, Value, json};
 
 /// The payload shapes of each kind as the emitting code builds them: one list
-/// of field names per place that emits it. `node.*` is built by the watchdog
-/// and not yet written anywhere.
+/// of field names per place that emits it.
 const SENT: &[(&str, &[&[&str]])] = &[
     ("instance.defined", &[&[], &["state"]]),
     ("instance.starting", &[&[], &["state", "detail"]]),
@@ -166,6 +165,8 @@ const SENT: &[(&str, &[&[&str]])] = &[
             "key_revoked",
         ]],
     ),
+    ("drill.finished", &[&["drill"]]),
+    ("drill.failed", &[&["drill", "reason"]]),
 ];
 
 fn payload(names: &[&str]) -> Value {
@@ -294,6 +295,8 @@ fn the_catalogue_names_backups_and_drills_and_the_driver_as_emitter() {
         BTreeMap::from([
             ("backup.failed", ("cbkp", Some(Severity::Error))),
             ("backup.finished", ("cbkp", Some(Severity::Info))),
+            ("backup.flagged", ("cbkp", Some(Severity::Warn))),
+            ("backup.proven", ("cbkp", Some(Severity::Info))),
             ("drill.failed", ("drill", Some(Severity::Error))),
             ("drill.finished", ("drill", Some(Severity::Info))),
         ])

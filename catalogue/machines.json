@@ -708,14 +708,14 @@
       "kind": "node.silent",
       "emitter": "cnwd",
       "consumers": [],
-      "carrier": "planned: carrier to be declared by the emitter",
+      "carrier": "events file (JSON Lines), written with cevt",
       "severity": "warn",
       "payload_fields": [
         { "name": "node", "description": "cluster node name that stopped reporting" },
         { "name": "vm", "description": "backing VM instance name" },
         { "name": "reason", "description": "why the watchdog classified the node as silent" }
       ],
-      "state": "planned",
+      "state": "exists",
       "confirmed_by": "cluster node Ready state read back via Kubernetes API",
       "ownership": "chqh",
       "sensitivity": "host-fact",
@@ -728,16 +728,16 @@
       "kind": "node.power_cycle",
       "emitter": "cnwd",
       "consumers": [],
-      "carrier": "planned: carrier to be declared by the emitter",
+      "carrier": "events file (JSON Lines), written with cevt",
       "severity": "warn",
       "payload_fields": [
         { "name": "node", "description": "cluster node name being power-cycled" },
         { "name": "vm", "description": "backing VM instance name" },
         { "name": "attempt", "description": "one-based recovery attempt counter" },
-        { "name": "outcome", "description": "result of the power-cycle action" },
+        { "name": "outcome", "description": "succeeded or failed; a failed attempt is an error event" },
         { "name": "reason", "description": "why the power cycle was triggered" }
       ],
-      "state": "planned",
+      "state": "exists",
       "confirmed_by": "cluster node Ready state read back via Kubernetes API",
       "ownership": "chqh",
       "sensitivity": "host-fact",
@@ -747,7 +747,7 @@
           "node": "node-0",
           "vm": "example-vm",
           "attempt": 1,
-          "outcome": "requested",
+          "outcome": "succeeded",
           "reason": "silent past fence threshold"
         }
       ]
@@ -756,7 +756,7 @@
       "kind": "node.recovered",
       "emitter": "cnwd",
       "consumers": [],
-      "carrier": "planned: carrier to be declared by the emitter",
+      "carrier": "events file (JSON Lines), written with cevt",
       "severity": "info",
       "payload_fields": [
         { "name": "node", "description": "cluster node name that returned to Ready" },
@@ -764,7 +764,7 @@
         { "name": "attempt", "description": "recovery attempt that succeeded" },
         { "name": "outcome", "description": "observed recovery status" }
       ],
-      "state": "planned",
+      "state": "exists",
       "confirmed_by": "cluster node Ready state read back via Kubernetes API",
       "ownership": "chqh",
       "sensitivity": "host-fact",
@@ -1041,6 +1041,44 @@
       ]
     },
     {
+      "kind": "backup.flagged",
+      "emitter": "cbkp",
+      "consumers": [],
+      "carrier": "events file (JSON Lines), written with cevt",
+      "severity": "warn",
+      "payload_fields": [
+        { "name": "job", "description": "which kind of copy ran (sqlite, pgdump, offsite, ...)" },
+        { "name": "name", "description": "what was copied, as the job is told it" },
+        { "name": "notes", "description": "what was noted about the stored set, an array of strings" }
+      ],
+      "state": "planned",
+      "ownership": "chqb",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "job": "offsite", "name": "example-db", "notes": ["a blob is smaller than last time"] }
+      ]
+    },
+    {
+      "kind": "backup.proven",
+      "emitter": "cbkp",
+      "consumers": [],
+      "carrier": "events file (JSON Lines), written with cevt",
+      "severity": "info",
+      "payload_fields": [
+        { "name": "job", "description": "which kind of copy ran (sqlite, pgdump, offsite, ...)" },
+        { "name": "name", "description": "what was copied, as the job is told it" },
+        { "name": "blobs", "description": "how many blobs were proven, an integer" }
+      ],
+      "state": "planned",
+      "ownership": "chqb",
+      "sensitivity": "host-fact",
+      "ordering_scope": "per-host monotonic seq",
+      "examples": [
+        { "job": "offsite-prove", "name": "example-db", "blobs": 3 }
+      ]
+    },
+    {
       "kind": "drill.finished",
       "emitter": "drill",
       "consumers": [],
@@ -1049,7 +1087,7 @@
       "payload_fields": [
         { "name": "drill", "description": "which drill ran (forge, openbao)" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqr",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
@@ -1067,7 +1105,7 @@
         { "name": "drill", "description": "which drill ran (forge, openbao)" },
         { "name": "reason", "description": "the check that failed" }
       ],
-      "state": "planned",
+      "state": "exists",
       "ownership": "chqr",
       "sensitivity": "host-fact",
       "ordering_scope": "per-host monotonic seq",
