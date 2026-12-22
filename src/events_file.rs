@@ -236,7 +236,7 @@ impl EventsFile {
         severity: Severity,
         data: Value,
     ) -> Result<Event, EventsFileError> {
-        self.write(Event {
+        let event = Event {
             id: EventId(String::new()),
             at,
             host: self.host.clone(),
@@ -247,7 +247,8 @@ impl EventsFile {
             seq: 0,
             data,
             trace: None,
-        })
+        };
+        self.write(event, |_| || {})
     }
 
     /// Append an event that already exists, as a library that builds events
@@ -257,10 +258,18 @@ impl EventsFile {
     /// else, the source and the trace included, stays. Returns the event as
     /// written.
     pub fn append_event(&self, event: Event) -> Result<Event, EventsFileError> {
-        self.write(event)
+        self.write(event, |_| || {})
     }
 
-    fn write(&self, mut event: Event) -> Result<Event, EventsFileError> {
+    /// [`append_event`](EventsFile::append_event) with work that goes with the
+    /// line while no other writer has the turn: `turn` may add to the payload
+    /// just before the line is written, and what it returns runs only once the
+    /// line is in the file.
+    pub(crate) fn write<D: FnOnce()>(
+        &self,
+        mut event: Event,
+        turn: impl FnOnce(&mut Value) -> D,
+    ) -> Result<Event, EventsFileError> {
         event.host.clone_from(&self.host);
         number(&mut event, 0);
         check(&event)?;
@@ -277,11 +286,11 @@ impl EventsFile {
         let path = resolve(&self.path);
         // The turn is held on a file of its own, which nothing rotates, and the
         // events file is opened only then: the one that is there now.
-        let turn = open(&beside(&path, ".lock")).map_err(failed)?;
+        let lock = open(&beside(&path, ".lock")).map_err(failed)?;
         match self.wait_limit {
-            None => turn.lock().map_err(failed)?,
+            None => lock.lock().map_err(failed)?,
             Some(limit) => {
-                if !lock_within(&turn, limit).map_err(failed)? {
+                if !lock_within(&lock, limit).map_err(failed)? {
                     return Err(EventsFileError::Busy(self.path.clone()));
                 }
             }
@@ -314,6 +323,7 @@ impl EventsFile {
             return Err(EventsFileError::Seed(seed));
         }
         number(&mut event, seq);
+        let written = turn(&mut event.data);
         let mut line = if newline_first {
             "\n".to_owned()
         } else {
@@ -322,6 +332,7 @@ impl EventsFile {
         line.push_str(&serde_json::to_string(&event).map_err(|error| failed(error.into()))?);
         line.push('\n');
         put(&path, &mut file, &line, seq, File::sync_data).map_err(failed)?;
+        written();
         Ok(event)
     }
 }

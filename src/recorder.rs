@@ -11,9 +11,6 @@
 //!
 //! // `None`: the machine's own name; Some("host-a"): the configured one
 //! let events = Recorder::new("/var/lib/example/net.jsonl", None, "netevents");
-//! if let Some(why) = events.trouble() {
-//!     // to be said in the program's own words; it goes on either way
-//! }
 //! events.record(
 //!     Timestamp::from_secs(1_700_000_000),
 //!     "net.link",
@@ -40,7 +37,8 @@
 //!   recorder holds the number and, within a second or so, puts it into
 //!   `<FILE>.lost`, where a later run finds it. That file is changed only
 //!   under a lock on itself, so writers that share an events file keep one
-//!   count; it stays, empty, once the number is told.
+//!   count. A number leaves it only when the event that tells it is in the
+//!   events file; the file stays, empty.
 //! - **The first loss is said on standard error**, and the next one only after
 //!   an event got through in between. A thread of its own writes there: the
 //!   caller never waits for it, and nothing else waits more than 1 s for a
@@ -50,6 +48,10 @@
 //!   `std::process::exit` and a signal skip the drop, so call `finish` first.
 //!   An event waits 5 s for the lock; once the lock was not had, those after
 //!   it only try.
+//! - **A disk that never answers is beyond this.** No thread can be ended in
+//!   the middle of such a call, so the process stays after its end until the
+//!   call returns, through any signal. Whoever waits for such a program sets a
+//!   time limit of their own.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -259,6 +261,10 @@ impl Recorder {
     /// Why an event handed over now would not get into the file, as far as is
     /// known: right after [`new`](Recorder::new) that there is no host name,
     /// later that the last event did not get through.
+    ///
+    /// The recorder says a loss on standard error itself. A caller that writes
+    /// this there before its work can be held by a standard error that nobody
+    /// reads.
     #[must_use]
     pub fn trouble(&self) -> Option<String> {
         let known = self.state.failing.load(SeqCst) || self.state.handed.load(SeqCst) == 0;
@@ -399,27 +405,36 @@ impl<N: FnMut() -> Result<String, EventsFileError>> Writer<N> {
             Ok(file) => file,
             Err(error) => return self.state.fail(error, true),
         };
-        while let Some(mut event) = self.waiting.pop_front() {
+        while let Some(event) = self.waiting.pop_front() {
             // a stopped holder of the lock costs one wait, not one per event
             let wait = if self.busy {
                 Duration::ZERO
             } else {
                 self.waits.lock
             };
-            let lost = self.state.lost.swap(0, SeqCst) + claim(&self.path, self.waits.owed);
-            let told = tell(&mut event.data, lost);
-            match file.clone().with_wait_limit(wait).append_event(event) {
+            let mine = self.state.lost.swap(0, SeqCst);
+            let (path, patience) = (&self.path, self.waits.owed);
+            let mut told = true;
+            // the number in `<FILE>.lost` is read and taken out under the turn,
+            // so that no other writer tells it too
+            let appended = file.clone().with_wait_limit(wait).write(event, |data| {
+                let owed = peek_owed(path, patience);
+                told = tell(data, mine.saturating_add(owed));
+                let owed = if told { owed } else { 0 };
+                move || settle_owed(path, owed, patience)
+            });
+            match appended {
                 Ok(_) => {
                     self.busy = false;
                     self.state.written.fetch_add(1, SeqCst);
                     self.state.failing.store(false, SeqCst);
                     if !told {
-                        self.state.lost.fetch_add(lost, SeqCst);
+                        self.state.lost.fetch_add(mine, SeqCst);
                     }
                 }
                 Err(error) => {
                     self.busy = matches!(error, EventsFileError::Busy(_));
-                    self.state.lost.fetch_add(lost + 1, SeqCst);
+                    self.state.lost.fetch_add(mine + 1, SeqCst);
                     self.state.fail(error, true);
                 }
             }
@@ -460,23 +475,42 @@ fn read_owed(file: &mut File) -> io::Result<u64> {
         .fold(0, u64::saturating_add))
 }
 
-/// Add to the number in `<FILE>.lost`, in place.
-fn add_owed(path: &Path, lost: u64, wait: Duration) -> io::Result<()> {
-    let mut file = lock_owed(path, true, wait)?;
-    let text = format!("{}\n", read_owed(&mut file)?.saturating_add(lost));
+/// Put `number` into an open `<FILE>.lost`, in place; nothing for 0.
+fn write_owed(file: &mut File, number: u64) -> io::Result<()> {
+    let text = if number == 0 {
+        String::new()
+    } else {
+        format!("{number}\n")
+    };
     file.seek(SeekFrom::Start(0))?;
     file.write_all(text.as_bytes())?;
     file.set_len(text.len() as u64)
 }
 
-/// Take the number `<FILE>.lost` holds, so that no other writer tells it too.
-fn claim(path: &Path, wait: Duration) -> u64 {
-    let Ok(mut file) = lock_owed(path, false, wait) else {
-        return 0;
-    };
-    match read_owed(&mut file) {
-        Ok(lost) if lost > 0 && file.set_len(0).is_ok() => lost,
-        _ => 0,
+/// Add to the number in `<FILE>.lost`.
+fn add_owed(path: &Path, lost: u64, wait: Duration) -> io::Result<()> {
+    let mut file = lock_owed(path, true, wait)?;
+    let sum = read_owed(&mut file)?.saturating_add(lost);
+    write_owed(&mut file, sum)
+}
+
+/// The number `<FILE>.lost` holds; 0 when it cannot be had.
+fn peek_owed(path: &Path, wait: Duration) -> u64 {
+    lock_owed(path, false, wait)
+        .and_then(|mut file| read_owed(&mut file))
+        .unwrap_or(0)
+}
+
+/// Take a number that has been told out of `<FILE>.lost`, which others may
+/// have added to since. Where that fails it is told again: more, not less.
+fn settle_owed(path: &Path, told: u64, wait: Duration) {
+    if told == 0 {
+        return;
+    }
+    if let Ok(mut file) = lock_owed(path, false, wait)
+        && let Ok(now) = read_owed(&mut file)
+    {
+        let _ = write_owed(&mut file, now.saturating_sub(told));
     }
 }
 

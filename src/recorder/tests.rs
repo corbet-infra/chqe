@@ -199,3 +199,48 @@ fn recorders_that_share_a_file_lose_no_count() {
     assert_eq!(lines(&file)[0]["data"][EVENTS_LOST], RECORDERS * EVENTS);
     assert_eq!(owed(&file), 0);
 }
+
+/// How the test binary is run as a process that cannot write a single byte.
+const FULL: &str = "CEVT_TEST_FULL_DISK";
+
+/// Not a test of its own: the body of the process of the test below. Without
+/// the variable it does nothing.
+#[test]
+fn full_disk_child() {
+    let Some(file) = std::env::var_os(FULL) else {
+        return;
+    };
+    let events = recorder(file.into(), "host-a", PATIENT);
+    record(&events, 1);
+    assert_eq!(events.finish().unwrap().events, 1);
+}
+
+/// On a full disk a file can still be emptied, but nothing written back.
+#[cfg(unix)]
+#[test]
+fn an_older_count_of_lost_events_survives_a_full_disk() {
+    let dir = Scratch::new("full");
+    let file = dir.file();
+    fs::write(beside(&file, ".lost"), "7\n").unwrap();
+    // no file of the process may grow past nothing
+    let output = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["recorder::tests::full_disk_child", "--exact", "--nocapture"])
+        .env(FULL, &file)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains("events not recorded") || said.contains("not getting into"),
+        "{said}"
+    );
+    assert_eq!(owed(&file), 7);
+
+    let events = recorder(file.clone(), "host-a", PATIENT);
+    record(&events, 2);
+    assert_eq!(events.finish(), None);
+    assert_eq!(lines(&file)[0]["data"][EVENTS_LOST], 7);
+    assert_eq!(owed(&file), 0);
+}

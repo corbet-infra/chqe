@@ -105,9 +105,6 @@ An emitter whose work must not depend on its events, which is the rule for every
 use cevt::{Recorder, Severity, Subject};
 
 let events = Recorder::new(path, configured_host, "netevents"); // never fails
-if let Some(why) = events.trouble() {
-    // say it in the program's own words and go on
-}
 events.record(at, "net.link", Subject::with_id("net", unit), Severity::Info, data); // returns at once
 let lost = events.finish(); // at most 6 s; None when all are in the file
 ```
@@ -116,7 +113,7 @@ let lost = events.finish(); // at most 6 s; None when all are in the file
 |---|---|
 | `Recorder::new(path, host, source)` | the recorder; `None` as host is the machine's own name |
 | `events.record(at, kind, subject, severity, data)` | hands one event over; `record_event` takes a built one |
-| `events.trouble()` | why an event would not get into the file now, as far as known |
+| `events.trouble()` | why an event would not get into the file now, as far as known. The recorder says losses itself: writing this to standard error before the work can hold the work, when nobody reads there |
 | `events.finish()` | waits for what was handed over and returns what is not in the file (`Unrecorded`); dropping does the same and says it on standard error |
 | `EVENTS_LOST` | the payload field, `events_lost`, in which the next event tells how many were lost |
 
@@ -125,11 +122,15 @@ let lost = events.finish(); // at most 6 s; None when all are in the file
   and the recorder looks again every second.
 - A lost event is counted: the next one that gets through carries `events_lost`. Until then the recorder holds the number
   and, within a second or so, puts it into `<FILE>.lost`, which is changed only under a lock on itself; where that cannot
-  be done, the number lasts as long as the recorder. What a killed process had not written or put there is not counted.
+  be done, the number lasts as long as the recorder. A number leaves `<FILE>.lost` only when the event that tells it is in
+  the events file. What a killed process had not written or put there is not counted.
 - The end is what writes the last events: `std::process::exit` and a signal skip the drop, so call `finish` before them.
 - The first loss is said on standard error, the next only after an event got through in between. A standard error
   that cannot be written is ignored.
 - An event waits 5 s for the lock; once it was not had, those after it only try. The end waits at most 6 s.
+- A disk that never answers is beyond this: no thread can be ended in the middle of such a call, so the process stays
+  after its end until the call returns, through any signal. Whoever waits for such a program sets a time limit of their
+  own.
 
 The writer itself, for a program that needs the line that was written, or an answer at once:
 
