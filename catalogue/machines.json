@@ -729,7 +729,6 @@
       "emitter": "cnwd",
       "consumers": [],
       "carrier": "events file (JSON Lines), written with cevt",
-      "severity": "warn",
       "payload_fields": [
         { "name": "node", "description": "cluster node name being power-cycled" },
         { "name": "vm", "description": "backing VM instance name" },
@@ -1083,9 +1082,9 @@
       "emitter": "drill",
       "consumers": [],
       "carrier": "events file (JSON Lines), written with cevt",
-      "severity": "info",
       "payload_fields": [
-        { "name": "drill", "description": "which drill ran (forge, openbao)" }
+        { "name": "drill", "description": "which drill ran (forge, openbao)" },
+        { "name": "warnings", "description": "the checks that printed WARN, an array of strings; absent when there are none; with them the event is a warn, else info" }
       ],
       "state": "exists",
       "ownership": "chqr",
@@ -1103,7 +1102,8 @@
       "severity": "error",
       "payload_fields": [
         { "name": "drill", "description": "which drill ran (forge, openbao)" },
-        { "name": "reason", "description": "the check that failed" }
+        { "name": "reason", "description": "the check that failed" },
+        { "name": "warnings", "description": "the checks that printed WARN, an array of strings; absent when there are none" }
       ],
       "state": "exists",
       "ownership": "chqr",

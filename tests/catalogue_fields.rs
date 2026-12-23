@@ -165,8 +165,11 @@ const SENT: &[(&str, &[&[&str]])] = &[
             "key_revoked",
         ]],
     ),
-    ("drill.finished", &[&["drill"]]),
-    ("drill.failed", &[&["drill", "reason"]]),
+    ("drill.finished", &[&["drill"], &["drill", "warnings"]]),
+    (
+        "drill.failed",
+        &[&["drill", "reason"], &["drill", "reason", "warnings"]],
+    ),
 ];
 
 fn payload(names: &[&str]) -> Value {
@@ -298,7 +301,7 @@ fn the_catalogue_names_backups_and_drills_and_the_driver_as_emitter() {
             ("backup.flagged", ("cbkp", Some(Severity::Warn))),
             ("backup.proven", ("cbkp", Some(Severity::Info))),
             ("drill.failed", ("drill", Some(Severity::Error))),
-            ("drill.finished", ("drill", Some(Severity::Info))),
+            ("drill.finished", ("drill", None)),
         ])
     );
     assert_eq!(
