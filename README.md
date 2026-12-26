@@ -145,7 +145,7 @@ if let Err(error) = events.append(at, "net.link", Subject::with_id("net", unit),
 
 | Item | What it does |
 |---|---|
-| `host_name(configured)` | the configured name, else the Linux kernel's; `localhost` and no name are errors |
+| `host_name(configured)` | the configured name, else the kernel's (`uname`); `localhost` and no name are errors |
 | `EventsFile::new(path, host, source)` | the writer; touches nothing |
 | `events.append(at, kind, subject, severity, data)` | appends one event and returns it with its number and id |
 | `events.append_event(event)` | the same for an event built with an `EventLog`; host, number and id become the file's |

@@ -74,9 +74,6 @@ use crate::event::{
     Timestamp, is_valid_kind,
 };
 
-/// Where Linux states the name of the machine.
-const KERNEL_HOST_NAME: &str = "/proc/sys/kernel/hostname";
-
 /// The largest end of a file that is searched for the last event.
 const TAIL_MAX: u64 = 16 << 20;
 
@@ -144,21 +141,34 @@ impl std::error::Error for EventsFileError {
 }
 
 /// The host name an emitter writes under: the configured one, and without one
-/// (`None`, or empty) the name the Linux kernel has.
+/// (`None`, or empty) the name the kernel has, asked with `uname`: a file that
+/// states it exists on Linux only, and not in FreeBSD's Linux layer. Outside
+/// Unix there is no name to fall back to.
 ///
 /// `localhost` and its forms name no machine in particular and are refused:
-/// two machines writing under it would give their events the same ids. There
-/// is no kernel name to fall back to outside Linux.
+/// two machines writing under it would give their events the same ids.
 pub fn host_name(configured: Option<&str>) -> Result<String, EventsFileError> {
     let name = match configured.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => name.to_owned(),
-        None => fs::read_to_string(KERNEL_HOST_NAME)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
+        None => kernel_host_name(),
     };
     check_host(&name)?;
     Ok(name)
+}
+
+#[cfg(unix)]
+fn kernel_host_name() -> String {
+    let said = rustix::system::uname();
+    said.nodename()
+        .to_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+#[cfg(not(unix))]
+fn kernel_host_name() -> String {
+    String::new()
 }
 
 fn check_host(name: &str) -> Result<(), EventsFileError> {

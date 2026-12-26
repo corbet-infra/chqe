@@ -378,10 +378,23 @@ fn events_file_needs_a_host_name() {
     assert_eq!(host_name(Some("host-a")).expect("given"), "host-a");
     assert!(host_name(Some("localhost")).is_err());
     // without a configured name: the kernel's, or an error, never a stand-in
-    for absent in [None, Some("")] {
-        if let Ok(name) = host_name(absent) {
-            EventsFile::new(&path, &name, "netevents").expect("a usable name");
+    #[cfg(unix)]
+    {
+        let said = std::process::Command::new("uname")
+            .arg("-n")
+            .output()
+            .expect("uname");
+        assert!(said.status.success());
+        let said = String::from_utf8(said.stdout).expect("utf-8");
+        let kernel = said.trim();
+        let usable = EventsFile::new(&path, kernel, "netevents").is_ok();
+        for absent in [None, Some("")] {
+            assert_eq!(host_name(absent).ok().as_deref(), usable.then_some(kernel));
         }
+    }
+    #[cfg(not(unix))]
+    for absent in [None, Some("")] {
+        assert!(host_name(absent).is_err());
     }
     assert!(matches!(
         EventsFile::new(&path, "host-a", ""),
